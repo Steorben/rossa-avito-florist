@@ -1,0 +1,285 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import re
+import time
+from typing import Any, Protocol
+
+from rossa_florist.avito_adapter import AvitoApiError
+from rossa_florist.calculator import BouquetCalculator
+from rossa_florist.domain import AgentDecision, ListingContext
+from rossa_florist.florist_llm import sanitize_outgoing_reply
+from rossa_florist.memory import SessionStore
+
+# Triggers that MUST be handed to a live florist with a Telegram alert instead of guessing
+GALLERY_PHOTO_INDEX_RE = re.compile(
+    r"(?:на|со|как\s+на|букет\s+на)\s*(?:[2-9]|втор[оаы][йм]|треть[еи][йм]|четверт[оы][йм]|пят[оы][йм]|последн[еи][йм])\s*(?:-\s*[йм]\s*)?(?:фот[оке]|картинк[еи]|слайд[еу])",
+    re.I,
+)
+LIVE_FRIDGE_PHOTO_RE = re.compile(
+    r"(?:сфотк[а-я]*|сфотограф[а-я]*|пришл[ите]+\s+жив[а-я]+\s+фото|фото\s+из\s+холодильник|покаж[ите]+\s+что\s+сейчас\s+на\s+витрин)",
+    re.I,
+)
+COMPLAINT_RE = re.compile(
+    r"(?:увядш|завял[ио]?|осыпал[ися]*|верните\s+деньг|возврат|ужасн[а-я]+\s+букет|1\s*звезд|негативн[а-я]+\s+отзыв|разные\s+люди\s+отвечают)",
+    re.I,
+)
+PAYMENT_STAGE_RE = re.compile(
+    r"(?:куда\s+(?:оплат|перевод|перевест|скид)|реквизит|сбп|номер\s+для\s+перевод|готов[аы]?\s+оплат|беру[,\s!]|оформляйте)",
+    re.I,
+)
+
+
+class AvitoSendPort(Protocol):
+    def send_text(self, chat_id: str, text: str) -> str: ...
+
+
+class CrmAlertPort(Protocol):
+    def send_escalation(self, **kwargs: Any) -> None: ...
+    def send_order_card(self, **kwargs: Any) -> None: ...
+
+
+class BrainPort(Protocol):
+    def decide(self, **kwargs: Any) -> AgentDecision: ...
+
+
+@dataclass
+class ProcessResult:
+    status: str  # replied | escalated | send_failed_escalated | paused_by_human | no_unread_customer_turn | dry_run
+    reply_text: str = ""
+    provider: str = ""
+    escalation_reason: str = ""
+
+
+class FloristOrchestrator:
+    """Coordinates memory, deterministic pricing, LLM decision, Avito delivery, and Telegram CRM escalation."""
+
+    def __init__(
+        self,
+        *,
+        store: SessionStore,
+        calculator: BouquetCalculator,
+        brain: BrainPort,
+        avito: AvitoSendPort,
+        crm: CrmAlertPort,
+        shop_user_id: int,
+        human_pause_seconds: int = 12 * 3600,
+        dry_run: bool = False,
+    ) -> None:
+        self._store = store
+        self._calc = calculator
+        self._brain = brain
+        self._avito = avito
+        self._crm = crm
+        self._shop_uid = int(shop_user_id)
+        self._human_pause_sec = human_pause_seconds
+        self._dry_run = dry_run
+
+    def process_chat(
+        self,
+        *,
+        chat_id: str,
+        customer_name: str,
+        listing: ListingContext,
+        raw_messages: list[dict[str, Any]],
+        now_ts: int | None = None,
+    ) -> ProcessResult:
+        now = now_ts if now_ts is not None else int(time.time())
+        self._store.ensure_session(chat_id, customer_name=customer_name, listing=listing)
+
+        human_intervened = self._store.ingest_avito_messages(
+            chat_id,
+            raw_messages,
+            shop_user_id=self._shop_uid,
+            human_pause_seconds=self._human_pause_sec,
+            now_ts=now,
+        )
+        if human_intervened or self._store.is_paused_for_human(chat_id, now_ts=now):
+            return ProcessResult(status="paused_by_human")
+
+        history = self._store.get_recent_messages(chat_id, limit=30)
+        if not history or history[-1].role != "customer":
+            return ProcessResult(status="no_unread_customer_turn")
+
+        # Combine consecutive trailing customer messages into one turn (customers often send 2-3 short lines)
+        trailing_customer: list[str] = []
+        for m in reversed(history):
+            if m.role == "customer":
+                if m.text:
+                    trailing_customer.append(m.text)
+            else:
+                break
+        latest_text = "\n".join(reversed(trailing_customer)).strip()
+        if not latest_text:
+            latest_text = "[Клиент отправил изображение без текста]"
+
+        already_greeted = self._store.already_greeted_recently(chat_id, now_ts=now)
+        deal = self._store.get_deal_state(chat_id)
+
+        # 1. Deterministic hard-escalation checks BEFORE LLM can hallucinate
+        hard_reason = self._check_hard_escalation(latest_text)
+        if hard_reason:
+            ack = self._polite_handoff_line(latest_text, already_greeted=already_greeted, customer_name=customer_name)
+            return self._deliver_and_escalate(
+                chat_id=chat_id,
+                customer_name=customer_name,
+                listing=listing,
+                customer_text=latest_text,
+                ack_text=ack,
+                reason=hard_reason,
+                now_ts=now,
+            )
+
+        # 2. Deterministic price quotes from calculator
+        hist_blob = " ".join(m.text for m in history[-8:])
+        quotes = self._calc.extract_quotes_from_text(latest_text, listing_title=listing.title, history_text=hist_blob)
+
+        # Astrakhan local time (UTC+4)
+        ast_dt = datetime.fromtimestamp(now, tz=timezone(timedelta(hours=4)))
+        now_str = ast_dt.strftime("%d.%m.%Y %H:%M")
+        is_open = 10 <= ast_dt.hour < 21
+
+        # 3. LLM Decision
+        decision = self._brain.decide(
+            customer_name=customer_name,
+            listing=listing,
+            deal=deal,
+            history=history,
+            latest_customer_text=latest_text,
+            quotes=quotes,
+            already_greeted=already_greeted,
+            now_str=now_str,
+            is_open_now=is_open,
+        )
+
+        if decision.updated_deal is not None:
+            self._store.save_deal_state(chat_id, decision.updated_deal)
+            deal = decision.updated_deal
+
+        # Silent escalation (e.g. LLM outage) -> alert Telegram immediately, send nothing broken to buyer
+        if decision.action == "escalate_silent" or not decision.reply_text:
+            reason = decision.escalation_reason or "Требуется ручной ответ флориста"
+            self._store.pause_for_human(chat_id, duration_sec=self._human_pause_sec, now_ts=now)
+            self._crm.send_escalation(
+                chat_id=chat_id,
+                customer_name=customer_name,
+                listing_title=listing.title,
+                listing_url=listing.url,
+                customer_text=latest_text,
+                reason=reason,
+            )
+            return ProcessResult(status="escalated", escalation_reason=reason, provider=decision.provider_used)
+
+        allow_sbp = bool(
+            PAYMENT_STAGE_RE.search(latest_text)
+            or (deal.delivery_date_text and (deal.delivery_address or deal.delivery_mode in ("pickup", "ask_recipient_by_phone")))
+        )
+        clean_reply = sanitize_outgoing_reply(
+            decision.reply_text,
+            already_greeted=already_greeted,
+            allow_sbp_phone=allow_sbp,
+        )
+
+        if self._dry_run:
+            return ProcessResult(status="dry_run", reply_text=clean_reply, provider=decision.provider_used)
+
+        # 4. Send to Avito (catching HTTP 402 or transport errors -> immediate Telegram alert with ready draft!)
+        try:
+            sent_id = self._avito.send_text(chat_id, clean_reply)
+            self._store.record_bot_reply(chat_id, sent_id, clean_reply, created_ts=now)
+        except AvitoApiError as err:
+            reason = f"Ошибка отправки в Авито (HTTP {err.status_code}): {err.detail}"
+            self._crm.send_escalation(
+                chat_id=chat_id,
+                customer_name=customer_name,
+                listing_title=listing.title,
+                listing_url=listing.url,
+                customer_text=latest_text,
+                reason=reason,
+                draft_reply=clean_reply,
+            )
+            return ProcessResult(
+                status="send_failed_escalated",
+                reply_text=clean_reply,
+                provider=decision.provider_used,
+                escalation_reason=reason,
+            )
+
+        if decision.order_ready_summary:
+            self._crm.send_order_card(
+                chat_id=chat_id,
+                customer_name=customer_name,
+                listing_title=listing.title,
+                order_summary=decision.order_ready_summary,
+            )
+
+        if decision.action == "escalate_after_reply" or any(q.requires_manager_quote for q in quotes):
+            reason = decision.escalation_reason or "Нужно подтверждение цены/фото от живого флориста"
+            self._store.pause_for_human(chat_id, duration_sec=self._human_pause_sec, now_ts=now)
+            self._crm.send_escalation(
+                chat_id=chat_id,
+                customer_name=customer_name,
+                listing_title=listing.title,
+                listing_url=listing.url,
+                customer_text=latest_text,
+                reason=reason,
+                draft_reply=clean_reply,
+            )
+            return ProcessResult(
+                status="escalated",
+                reply_text=clean_reply,
+                provider=decision.provider_used,
+                escalation_reason=reason,
+            )
+
+        return ProcessResult(status="replied", reply_text=clean_reply, provider=decision.provider_used)
+
+    def _check_hard_escalation(self, text: str) -> str:
+        if COMPLAINT_RE.search(text):
+            return "Претензия / негатив клиента — подключитесь лично"
+        if GALLERY_PHOTO_INDEX_RE.search(text):
+            return "Клиент спрашивает стоимость по конкретному номеру фото из карусели объявления (бот не видит всю галерею)"
+        if LIVE_FRIDGE_PHOTO_RE.search(text):
+            return "Клиент просит живое фото цветов из холодильника / витрины прямо сейчас"
+        return ""
+
+    def _polite_handoff_line(self, text: str, *, already_greeted: bool, customer_name: str) -> str:
+        prefix = "" if already_greeted else f"Здравствуйте{f', {customer_name}' if customer_name else ''}! "
+        if COMPLAINT_RE.search(text):
+            return f"{prefix}Нам очень жаль, что возникла такая ситуация. Уже передала ваш диалог руководителю салона — сейчас подключимся и всё решим."
+        if GALLERY_PHOTO_INDEX_RE.search(text):
+            return f"{prefix}Сейчас сверю именно это фото из объявления с флористом у витрины и через пару минут напишу точную стоимость."
+        return f"{prefix}Сейчас попрошу флориста сделать живое фото с витрины и сразу пришлю вам сюда."
+
+    def _deliver_and_escalate(
+        self,
+        *,
+        chat_id: str,
+        customer_name: str,
+        listing: ListingContext,
+        customer_text: str,
+        ack_text: str,
+        reason: str,
+        now_ts: int,
+    ) -> ProcessResult:
+        clean_ack = sanitize_outgoing_reply(ack_text, already_greeted=self._store.already_greeted_recently(chat_id, now_ts=now_ts))
+        self._store.pause_for_human(chat_id, duration_sec=self._human_pause_sec, now_ts=now_ts)
+
+        if not self._dry_run:
+            try:
+                sent_id = self._avito.send_text(chat_id, clean_ack)
+                self._store.record_bot_reply(chat_id, sent_id, clean_ack, created_ts=now_ts)
+            except AvitoApiError as err:
+                reason = f"{reason} + ошибка отправки HTTP {err.status_code}: {err.detail}"
+
+        self._crm.send_escalation(
+            chat_id=chat_id,
+            customer_name=customer_name,
+            listing_title=listing.title,
+            listing_url=listing.url,
+            customer_text=customer_text,
+            reason=reason,
+            draft_reply=clean_ack,
+        )
+        return ProcessResult(status="escalated", reply_text=clean_ack, escalation_reason=reason)

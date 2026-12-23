@@ -1,0 +1,182 @@
+from __future__ import annotations
+
+from pathlib import Path
+import pytest
+
+from rossa_florist.avito_adapter import AvitoApiError
+from rossa_florist.calculator import BouquetCalculator
+from rossa_florist.domain import AgentDecision, DealState, ListingContext
+from rossa_florist.florist_llm import sanitize_outgoing_reply
+from rossa_florist.memory import SessionStore
+from rossa_florist.orchestrator import FloristOrchestrator
+
+PRICING_YAML = Path(__file__).resolve().parents[1] / "config" / "pricing.yaml"
+SHOP_UID = 360332467
+
+
+class FakeAvitoPort:
+    def __init__(self, fail_with_402: bool = False) -> None:
+        self.fail_with_402 = fail_with_402
+        self.sent_messages: list[tuple[str, str]] = []
+        self._seq = 100
+
+    def send_text(self, chat_id: str, text: str) -> str:
+        if self.fail_with_402:
+            raise AvitoApiError(402, "Перейдите на подписку с API мессенджера")
+        self._seq += 1
+        msg_id = f"bot_msg_{self._seq}"
+        self.sent_messages.append((chat_id, text))
+        return msg_id
+
+
+class FakeCrmPort:
+    def __init__(self) -> None:
+        self.escalations: list[dict] = []
+        self.orders: list[dict] = []
+
+    def send_escalation(self, **kwargs) -> None:
+        self.escalations.append(kwargs)
+
+    def send_order_card(self, **kwargs) -> None:
+        self.orders.append(kwargs)
+
+
+class StubBrain:
+    def __init__(self, decision: AgentDecision) -> None:
+        self.decision = decision
+        self.last_prompt_ctx: dict | None = None
+
+    def decide(self, **kwargs) -> AgentDecision:
+        self.last_prompt_ctx = kwargs
+        return self.decision
+
+
+def test_andrey_multiday_surprise_delivery_filters_system_banners_and_never_regreets(tmp_path: Path):
+    """Exact reproduction of the Dec 21-22 Andrey bug:
+    - Deal agreed for Jan 24 (3 800 RUB)
+    - 20 minutes after bot reply, Andrey asks to give his girlfriend's phone so florist asks her address/time
+    - Avito injects a type='system' warning banner
+    - Bot MUST NOT say 'Здравствуйте!' again, MUST ignore system banner, and MUST persist ask_recipient_by_phone.
+    """
+    store = SessionStore(tmp_path / "sessions.db")
+    calc = BouquetCalculator.from_yaml(PRICING_YAML)
+    avito = FakeAvitoPort()
+    crm = FakeCrmPort()
+
+    chat_id = "u2i-andrey"
+    listing = ListingContext(item_id=3569547937, title="Пионовидные розы букет", price_rub=500)
+    store.ensure_session(chat_id, customer_name="Андрей", listing=listing)
+    store.save_deal_state(
+        chat_id,
+        DealState(bouquet_summary="Букет пионовидных роз", agreed_price_rub=3800, delivery_date_text="24 января"),
+    )
+    # Record bot's own reply 20 minutes earlier
+    t0 = 1_766_375_000
+    store.record_bot_reply(chat_id, "bot_msg_1", "Записала на 24 января, букет 3 800 ₽. Напишите адрес?", created_ts=t0)
+
+    raw_avito_msgs = [
+        {"id": "bot_msg_1", "author_id": SHOP_UID, "type": "text", "created": t0, "content": {"text": "Записала на 24 января, букет 3 800 ₽. Напишите адрес?"}},
+        {"id": "m_a1", "author_id": 999, "type": "text", "created": t0 + 1200, "content": {"text": "Получится так я вам номер телефона девушки скину вы у нее всё уточните?"}},
+        {"id": "sys_1", "author_id": 999, "type": "system", "created": t0 + 1201, "content": {"text": "[Системное сообщение] Переходить в другие мессенджеры опасно"}},
+        {"id": "m_a2", "author_id": 999, "type": "text", "created": t0 + 1210, "content": {"text": "Просто спросите доставка цветов куда и когда будет лучше?"}},
+    ]
+
+    # Even if LLM accidentally includes 'Здравствуйте!' at start, sanitizer strips it when already_greeted=True
+    brain = StubBrain(
+        AgentDecision(
+            action="reply",
+            reply_text="Здравствуйте! Конечно, так часто делаем: пришлите номер получательницы, и утром 24 января мы деликатно уточним у неё удобное время и адрес доставки.",
+            updated_deal=DealState(
+                bouquet_summary="Букет пионовидных роз",
+                agreed_price_rub=3800,
+                delivery_date_text="24 января",
+                delivery_mode="ask_recipient_by_phone",
+            ),
+        )
+    )
+    orch = FloristOrchestrator(store=store, calculator=calc, brain=brain, avito=avito, crm=crm, shop_user_id=SHOP_UID)
+    res = orch.process_chat(chat_id=chat_id, customer_name="Андрей", listing=listing, raw_messages=raw_avito_msgs, now_ts=t0 + 1220)
+
+    assert res.status == "replied"
+    sent_text = avito.sent_messages[-1][1]
+    assert not sent_text.lower().startswith("здравствуйте")
+    assert "24 января" in sent_text
+    assert store.get_deal_state(chat_id).delivery_mode == "ask_recipient_by_phone"
+    # System banner was never stored in message history
+    stored_texts = [m.text for m in store.get_recent_messages(chat_id)]
+    assert all("Системное сообщение" not in t for t in stored_texts)
+
+
+def test_specific_gallery_photo_question_triggers_honest_crm_escalation(tmp_path: Path):
+    """When buyer asks 'сколько стоит букет на 2 фото в объявлении?', bot must NOT guess — it escalates to Telegram CRM."""
+    store = SessionStore(tmp_path / "sessions.db")
+    calc = BouquetCalculator.from_yaml(PRICING_YAML)
+    avito = FakeAvitoPort()
+    crm = FakeCrmPort()
+    brain = StubBrain(AgentDecision(action="reply", reply_text="Этот букет стоит 3000 ₽"))  # should be intercepted!
+
+    orch = FloristOrchestrator(store=store, calculator=calc, brain=brain, avito=avito, crm=crm, shop_user_id=SHOP_UID)
+    listing = ListingContext(item_id=4433334690, title="Пионовидные розы букет", price_rub=500, url="https://avito.ru/item/4433334690")
+    raw_msgs = [
+        {"id": "m1", "author_id": 555, "type": "text", "created": 1_766_380_000, "content": {"text": "Здравствуйте! Сколько стоит букет как на 2 фото в вашем объявлении?"}}
+    ]
+
+    res = orch.process_chat(chat_id="u2i-photo2", customer_name="Елена", listing=listing, raw_messages=raw_msgs, now_ts=1_766_380_010)
+    assert res.status == "escalated"
+    assert len(crm.escalations) == 1
+    assert "2 фото" in crm.escalations[0]["reason"] or "фото" in crm.escalations[0]["reason"].lower()
+    assert store.is_paused_for_human("u2i-photo2", now_ts=1_766_380_020) is True
+
+
+def test_avito_http_402_error_alerts_telegram_crm_with_draft_reply(tmp_path: Path):
+    store = SessionStore(tmp_path / "sessions.db")
+    calc = BouquetCalculator.from_yaml(PRICING_YAML)
+    avito = FakeAvitoPort(fail_with_402=True)
+    crm = FakeCrmPort()
+    brain = StubBrain(AgentDecision(action="reply", reply_text="Здравствуйте! 25 роз Эксплорер — 7 175 ₽, доставка, упаковка и средство для ухода в подарок."))
+
+    orch = FloristOrchestrator(store=store, calculator=calc, brain=brain, avito=avito, crm=crm, shop_user_id=SHOP_UID)
+    listing = ListingContext(item_id=8546462632, title="Красные розы Эксплорер", price_rub=300)
+    raw_msgs = [
+        {"id": "m1", "author_id": 777, "type": "text", "created": 1_766_381_000, "content": {"text": "Сколько стоят 25 роз Эксплорер?"}}
+    ]
+
+    res = orch.process_chat(chat_id="u2i-402", customer_name="Дмитрий", listing=listing, raw_messages=raw_msgs, now_ts=1_766_381_010)
+    assert res.status == "send_failed_escalated"
+    assert len(crm.escalations) == 1
+    assert "402" in crm.escalations[0]["reason"]
+    assert "7 175" in crm.escalations[0]["draft_reply"]
+
+
+def test_human_florist_reply_from_phone_locks_chat_from_bot_interference(tmp_path: Path):
+    store = SessionStore(tmp_path / "sessions.db")
+    calc = BouquetCalculator.from_yaml(PRICING_YAML)
+    avito = FakeAvitoPort()
+    crm = FakeCrmPort()
+    brain = StubBrain(AgentDecision(action="reply", reply_text="Не должен отправиться"))
+
+    orch = FloristOrchestrator(store=store, calculator=calc, brain=brain, avito=avito, crm=crm, shop_user_id=SHOP_UID)
+    t0 = 1_766_382_000
+    raw_msgs = [
+        {"id": "m_in_1", "author_id": 888, "type": "text", "created": t0, "content": {"text": "Есть пионы?"}},
+        # Outgoing message from SHOP_UID that is NOT in bot's recorded IDs -> human wrote from Avito app!
+        {"id": "human_out_1", "author_id": SHOP_UID, "type": "text", "created": t0 + 60, "content": {"text": "Добрый день, сейчас пришлю фото из холодильника"}},
+        {"id": "m_in_2", "author_id": 888, "type": "text", "created": t0 + 120, "content": {"text": "Жду, спасибо"}},
+    ]
+
+    res = orch.process_chat(chat_id="u2i-human", customer_name="Ольга", listing=ListingContext(), raw_messages=raw_msgs, now_ts=t0 + 130)
+    assert res.status == "paused_by_human"
+    assert avito.sent_messages == []
+
+
+def test_sanitizer_strips_internal_flags_and_blocks_external_messengers():
+    dirty = "Здравствуйте! Извините за ситуацию, передаю руководителю.\n\nneedHuman=true"
+    clean = sanitize_outgoing_reply(dirty, already_greeted=True, allow_sbp_phone=False)
+    assert "needHuman" not in clean
+    assert not clean.lower().startswith("здравствуйте")
+
+    leaked_tg = "Напишите нам в Telegram @rossa_bot или https://t.me/rossa"
+    safe = sanitize_outgoing_reply(leaked_tg, already_greeted=True, allow_sbp_phone=False)
+    assert "telegram" not in safe.lower()
+    assert "@rossa_bot" not in safe
+    assert "t.me" not in safe

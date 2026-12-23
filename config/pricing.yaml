@@ -1,0 +1,127 @@
+shop:
+  name: "РОССА"
+  city: "Астрахань"
+  address: "ул. Автомобильная, 4 (в здании супермаркета «Пятёрочка»)"
+  open_hour: 10
+  close_hour: 21
+  timezone_offset_hours: 4
+  sbp_phone: "+7 (989) 535-78-02"
+  sbp_banks: "Сбербанк или Альфа-Банк"
+  sbp_recipient: "Кучерявенко К."
+  preorder_deposit_pct: 50
+
+delivery:
+  free_threshold_rub: 3500
+  city_fee_below_threshold_rub: 500
+  packaging_fee_rub: 300
+  hidden_bundle_fee_from_threshold_rub: 300
+  remote_surcharge_rub: 300
+  remote_keywords:
+    - "трусов"
+    - "бабаевск"
+    - "бабайк"
+    - "солянк"
+    - "30-к"
+    - "30 мкр"
+    - "30-й"
+    - "котельн"
+    - "ацкк"
+    - "стрелецк"
+    - "новолесн"
+
+flowers:
+  peony:
+    title: "Пионы сортовые"
+    aliases: ["пион", "пионы", "пионов", "сара бернар", "мадам клод"]
+    exclude_aliases: ["пионовид"]
+    retail_rub: 750
+    preorder_only_note: "Сортовые пионы по единой цене 750 ₽/шт. без скидок на объём (предзаказ: сбор до пт–сб, поставка в ср–чт; точный остаток в холодильнике на сегодня уточняем у флориста)."
+    allow_volume_discount: false
+
+  explorer:
+    title: "Роза Эксплорер (красная, 60–70 см)"
+    aliases: ["эксплорер", "explorer", "красные розы", "красных роз", "красная роза"]
+    retail_rub: 300
+    volume_tiers:
+      - min_qty: 25
+        unit_rub: 275
+
+  candlelight:
+    title: "Роза Кэндилайт (кремовая, 60 см)"
+    aliases: ["кэндилайт", "кендилайт", "candlelight", "candylight", "кремовые розы", "кремовых роз"]
+    retail_rub: 350
+    volume_tiers:
+      - min_qty: 25
+        unit_rub: 300
+
+  mandarin:
+    title: "Пионовидная роза Мандарин Экспрешн"
+    aliases: ["мандарин", "экспрешн", "x-pression", "mandarin"]
+    retail_rub: 325
+    volume_tiers:
+      - min_qty: 25
+        unit_rub: 325
+
+  red_monster:
+    title: "Пионовидная роза Ред Монстер (с зелёной серединкой)"
+    aliases: ["ред монстер", "ред монстр", "red monster"]
+    retail_rub: 335
+    volume_tiers:
+      - min_qty: 25
+        unit_rub: 335
+
+  blue_rose:
+    title: "Синие розы Эквадор"
+    aliases: ["синие розы", "синих роз", "синяя роза", "синюю розу"]
+    retail_rub: 399
+    preorder_retail_rub: 365
+    preorder_only_volume_tiers:
+      - min_qty: 51
+        unit_rub: 320
+    manager_quote_min_qty: 25
+
+  ny_nobilis:
+    title: "Новогодняя композиция из датской хвои нобилиса"
+    aliases: ["нобилис", "новогодняя композиция", "новогодние композиции", "зимняя композиция"]
+    fixed_item_rub: 2500
+
+  chrysanthemum_spray:
+    title: "Хризантема кустовая"
+    aliases: ["кустовая хризантема", "кустовых хризантем", "хризантема алтай"]
+    retail_rub: 350
+
+  chrysanthemum_single:
+    title: "Хризантема одноголовая"
+    aliases: ["одноголовая хризантема", "одноголовых хризантем"]
+    retail_rub: 300
+
+  chrysanthemum_bigudi:
+    title: "Хризантема Бигуди"
+    aliases: ["бигуди"]
+    retail_rub: 250
+
+  spray_rose_bombastic:
+    title: "Кустовая роза Бомбастик / Джульетта (60 см)"
+    aliases: ["бомбастик", "bombastic", "джульетта"]
+    retail_rub: 600
+
+  spray_rose_peony:
+    title: "Кустовая пионовидная роза (60 см)"
+    aliases: ["пионовидная кустовая", "кустовая пионовидная", "пионовидных роз", "пионовидные розы", "groove"]
+    retail_rub: 550
+
+  hydrangea:
+    title: "Гортензия крупная"
+    aliases: ["гортензия", "гортензии", "гортензий"]
+    retail_rub: 800
+    check_stock_note: "Наличие оттенков гортензии на сегодня нужно сверить у холодильника."
+
+  gypsophila:
+    title: "Гипсофила"
+    aliases: ["гипсофила", "гипсофилы"]
+    retail_rub: 250
+
+  dianthus:
+    title: "Диантус (сортовая гвоздика)"
+    aliases: ["диантус", "диантусов", "гвоздика", "гвоздики"]
+    retail_rub: 150
