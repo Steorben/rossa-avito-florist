@@ -271,3 +271,33 @@ def test_catalog_matches_in_stock_bouquets_and_attaches_server_photo(tmp_path: P
     assert avito.sent_images[0][1].endswith("001_Пионы_7шт_5830руб.jpg")
 
 
+def test_sanitizer_strips_diminutives_and_limits_closing_brackets():
+    text = "Конечно, свежие) Перед сборкой скинем живое фото цветочков и букетика) Если что, пишите)"
+    clean = sanitize_outgoing_reply(text, already_greeted=True, allow_sbp_phone=False)
+    assert "цветочков" not in clean.lower()
+    assert "цветов" in clean.lower()
+    assert "букетика" not in clean.lower()
+    assert "букета" in clean.lower()
+    # At most 1 unpaired closing ')' emoticon per message
+    assert clean.count(")") == 1
+
+
+def test_transient_llm_outage_uses_short_pause_not_12h_human_lock(tmp_path: Path):
+    """Regression: temporary Gemini 429 must NOT lock a chat for 12 hours."""
+    store = SessionStore(tmp_path / "sessions.db")
+    calc = BouquetCalculator.from_yaml(PRICING_YAML)
+    avito = FakeAvitoPort()
+    crm = FakeCrmPort()
+    brain = StubBrain(AgentDecision(action="escalate_silent", escalation_reason="Все модели ИИ временно недоступны (HTTP 429)"))
+    orch = FloristOrchestrator(store=store, calculator=calc, brain=brain, avito=avito, crm=crm, shop_user_id=SHOP_UID)
+
+    t0 = 1_766_395_000
+    raw = [{"id": "m1", "author_id": 444, "type": "text", "created": t0, "content": {"text": "Есть пионы?"}}]
+    res = orch.process_chat(chat_id="u2i-429", customer_name="Нина", listing=ListingContext(title="Пионы"), raw_messages=raw, now_ts=t0)
+    assert res.status == "escalated"
+    # Locked immediately, but unlocked automatically after 5 minutes (not 12 hours!)
+    assert store.is_paused_for_human("u2i-429", now_ts=t0 + 60) is True
+    assert store.is_paused_for_human("u2i-429", now_ts=t0 + 360) is False
+
+
+

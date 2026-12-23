@@ -60,13 +60,63 @@ def _rewrite_included_to_gift(match: re.Match[str]) -> str:
     return f", а {items} будут вам в подарок"
 
 
+DIMINUTIVE_MAP: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bцветочков\b", re.I), "цветов"),
+    (re.compile(r"\bцветочки\b", re.I), "цветы"),
+    (re.compile(r"\bцветочек\b", re.I), "цветок"),
+    (re.compile(r"\bбукетика\b", re.I), "букета"),
+    (re.compile(r"\bбукетике\b", re.I), "букете"),
+    (re.compile(r"\bбукетики\b", re.I), "букеты"),
+    (re.compile(r"\bбукетик\b", re.I), "букет"),
+    (re.compile(r"\bрозочек\b", re.I), "роз"),
+    (re.compile(r"\bрозочки\b", re.I), "розы"),
+    (re.compile(r"\bрозочка\b", re.I), "роза"),
+    (re.compile(r"\bпиончиков\b", re.I), "пионов"),
+    (re.compile(r"\bпиончики\b", re.I), "пионы"),
+    (re.compile(r"\bхризантемок\b", re.I), "хризантем"),
+    (re.compile(r"\bхризантемки\b", re.I), "хризантемы"),
+    (re.compile(r"\bоткрыточку\b", re.I), "открытку"),
+    (re.compile(r"\bоткрыточка\b", re.I), "открытка"),
+    (re.compile(r"\bленточку\b", re.I), "ленту"),
+    (re.compile(r"\bленточка\b", re.I), "лента"),
+    (re.compile(r"\bкоробочку\b", re.I), "коробку"),
+    (re.compile(r"\bкоробочка\b", re.I), "коробка"),
+    (re.compile(r"\bподарочек\b", re.I), "подарок"),
+    (re.compile(r"\bрубликов\b", re.I), "рублей"),
+)
+
+
+def _limit_closing_brackets(text: str) -> str:
+    """Keep at most 1 unpaired ')' emoticon (the last one) so replies feel human, not spammy."""
+    positions: list[int] = []
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth > 0:
+                depth -= 1
+            else:
+                positions.append(i)
+    if len(positions) <= 1:
+        return text
+    chars = list(text)
+    for idx in positions[:-1]:
+        chars[idx] = "."
+    return re.sub(r"\.\s*\.", ".", "".join(chars))
+
+
 def sanitize_outgoing_reply(text: str, *, already_greeted: bool, allow_sbp_phone: bool = False) -> str:
-    """Deterministic post-filter guaranteeing live tone, gift framing, zero leaked flags, and Avito anti-ban safety."""
+    """Deterministic post-filter guaranteeing live tone, gift framing, zero diminutives/flags, and Avito anti-ban safety."""
     cleaned = INTERNAL_FLAG_RE.sub("", text or "").strip()
 
     # Strip obvious AI/bot clichés ("Это отличный вариант для сюрприза!", "деликатно свяжемся")
     cleaned = ROBOTIC_FLUFF_RE.sub("", cleaned).strip()
     cleaned = re.sub(r"\bделикатно\s+(свяжемся|уточним|позвоним|напишем)\b", r"\1", cleaned, flags=re.I)
+
+    # Remove diminutives (professional boutique tone)
+    for pat, repl in DIMINUTIVE_MAP:
+        cleaned = pat.sub(repl, cleaned)
 
     # Never frame packaging/delivery as "included in price" (prevents discount haggling to remove wrap)
     cleaned = INCLUDED_IN_PRICE_RE.sub(_rewrite_included_to_gift, cleaned)
@@ -81,6 +131,7 @@ def sanitize_outgoing_reply(text: str, *, already_greeted: bool, allow_sbp_phone
     if not allow_sbp_phone:
         cleaned = re.sub(r"(?:\+7|8)\s*\(?989\)?[\s\-]*535[\s\-]*78[\s\-]*02", "", cleaned).strip()
 
+    cleaned = _limit_closing_brackets(cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     if cleaned:
         cleaned = cleaned[0].upper() + cleaned[1:]
@@ -134,12 +185,12 @@ class FloristBrain:
     ) -> None:
         self._keys = [k.strip() for k in api_keys if k and k.strip()]
         self._models = models or [
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite-preview",
             "gemini-helium",
             "gemini-3.8-flash",
             "gemini-3.5-flash",
             "gemini-3-flash-preview",
-            "gemini-3.5-flash-lite",
-            "gemini-3.1-flash-lite-preview",
         ]
         self._shop = shop_cfg or {}
         self._cooldown_until: dict[tuple[str, str], float] = {}
@@ -259,7 +310,8 @@ class FloristBrain:
             f"{hours_note}\n"
             f"{greet_rule}\n\n"
             "КАК ОБЩАТЬСЯ ЖИВО (БЕЗ ЭФФЕКТА БОТА):\n"
-            "- Пиши просто и естественно, как живой человек в мессенджере: 1–2 коротких предложения (редко 3), допустима одна лёгкая скобка «)» в конце дружелюбной фразы.\n"
+            "- Пиши просто и естественно, как живой человек в мессенджере: 1–2 коротких предложения (редко 3), не больше ОДНОЙ лёгкой скобки «)» на всё сообщение.\n"
+            "- Без уменьшительно-ласкательных слов: только «цветы», «букет», «розы», «пионы», «хризантемы», «открытка», «лента» (НИКАКИХ «цветочков», «букетиков», «розочек», «рубликов»).\n"
             "- КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНЫ нейросетевые штампы: «Это отличный вариант для сюрприза», «Мы деликатно свяжемся», «Прекрасный выбор», «С радостью подготовим», «Безупречный», «Готовы оформить заказ?».\n"
             "- Пример живого ответа про доставку-сюрприз по номеру получателя: «Конечно, мы свяжемся с получателем и всё уточним) Время и адрес доставки. Скидывайте номер телефона.»\n"
             "- КРИТИЧЕСКОЕ ПРАВИЛО ПРО УПАКОВКУ И ДОСТАВКУ: НИКОГДА не пиши «в эту стоимость уже включена упаковка и доставка» или «упаковка входит в цену» (иначе просят скидку без упаковки!). Всегда говори, что **упаковка, средство для ухода (и доставка по городу от порога) будут вам в подарок**!\n"
@@ -345,10 +397,12 @@ class FloristBrain:
         last_err = ""
         with httpx.Client(follow_redirects=True) as client:
             for api_key in self._keys:
-                for idx, model in enumerate(self._models):
-                    if self._is_on_cooldown(api_key, model):
-                        continue
-                    timeout_s = 9.5 if idx == 0 else 15.0
+                candidates = [m for m in self._models if not self._is_on_cooldown(api_key, m)]
+                if not candidates and self._models:
+                    # Never silently skip everything when all cooldowns overlap — probe the earliest-expiring model once
+                    candidates = [min(self._models, key=lambda m: self._cooldown_until.get((api_key, m), 0.0))]
+                for idx, model in enumerate(candidates):
+                    timeout_s = 12.0 if idx == 0 else 15.0
                     max_attempts = 2 if "lite" in model else 1
                     for attempt in range(1, max_attempts + 1):
                         try:
@@ -359,7 +413,7 @@ class FloristBrain:
                                 timeout=timeout_s,
                             )
                             if resp.status_code == 503:
-                                self._set_cooldown(api_key, model, 180.0)
+                                self._set_cooldown(api_key, model, 60.0)
                                 last_err = f"{model} HTTP 503"
                                 break
                             if resp.status_code == 429:
@@ -369,9 +423,9 @@ class FloristBrain:
                                     last_err = f"{model} HTTP 429 (PerDay)"
                                     break
                                 if attempt < max_attempts:
-                                    time.sleep(2.2)
+                                    time.sleep(2.5)
                                     continue
-                                self._set_cooldown(api_key, model, 25.0)
+                                self._set_cooldown(api_key, model, 8.0)
                                 last_err = f"{model} HTTP 429"
                                 break
                             if resp.status_code != 200:

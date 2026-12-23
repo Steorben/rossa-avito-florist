@@ -141,3 +141,27 @@ def test_extract_two_varieties_in_one_message_ignores_conflicting_listing_title(
     # 25 Red Monster: (25 * 335 + 300) * 1.05 = 8675 * 1.05 = 9108.75 -> 9110
     # 25 Explorer: (25 * 275 + 300) * 1.05 = 7175 * 1.05 = 7533.75 -> 7530
     assert by_key == {"red_monster": 9110, "explorer": 7530}
+
+
+def test_extract_two_heights_for_same_flower_in_one_message(calc: BouquetCalculator):
+    """Regression: '11 роз Мандарин Экспрешн 50 см и 11 шт 70 см' used to collapse both to 50 cm."""
+    quotes = calc.extract_quotes_from_text(
+        "Привет, уже заказывал у вас! Сколько 11 роз Мандарин Экспрешн 50 см и 11 шт 70 см? Доставка бесплатная?",
+        listing_title="Розы Мандарин Экспрешн пионовидные Эквадор",
+        is_repeat_order=True,
+    )
+    by_h = {q.height_cm: (q.primary.wrapped_bouquet_rub, q.primary.delivery_fee_rub) for q in quotes if q.flower_key == "mandarin"}
+    # 11 * 250 + 300 = 3050 * 1.05 = 3202.5 -> 3200 (+500 repeat delivery)
+    # 11 * 350 + 300 = 4150 * 1.05 = 4357.5 -> 4360 (+500 repeat delivery because repeat threshold is 4500!)
+    assert by_h == {50: (3200, 500), 70: (4360, 500)}
+
+
+def test_extract_nobilis_branches_and_uncounted_ny_composition(calc: BouquetCalculator):
+    """Regression: standalone 'готовая новогодняя композиция' without '1 шт' should also yield 2500 RUB."""
+    quotes = calc.extract_quotes_from_text(
+        "Здравствуйте! Сколько стоят 3 ветки нобилиса отдельно и сколько готовая новогодняя композиция?",
+        listing_title="Новогодняя композиция из нобилиса в коробке",
+    )
+    by_key = {q.flower_key: q.primary.wrapped_bouquet_rub for q in quotes}
+    assert by_key == {"nobilis_branch": 3470, "ny_nobilis": 2500}
+

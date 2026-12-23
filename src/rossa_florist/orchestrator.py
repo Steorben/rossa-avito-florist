@@ -183,7 +183,9 @@ class FloristOrchestrator:
 
         if decision.action == "escalate_silent" or not decision.reply_text:
             reason = decision.escalation_reason or "Требуется ручной ответ флориста"
-            self._store.pause_for_human(chat_id, duration_sec=self._human_pause_sec, now_ts=now)
+            # Short 5-min pause on transient LLM outage instead of locking the chat for 12 hours
+            pause_sec = 300 if "временно недоступны" in reason.lower() else self._human_pause_sec
+            self._store.pause_for_human(chat_id, duration_sec=pause_sec, now_ts=now)
             self._crm.send_escalation(
                 chat_id=chat_id,
                 customer_name=customer_name,

@@ -198,7 +198,8 @@ class BouquetCalculator:
             )
 
         is_remote = self.is_remote_district(district_text)
-        height_cm = self._resolve_height_cm(spec, f"{flower_query} {district_text}")
+        # Resolve stem height strictly from this flower phrase, never from the full sentence/history
+        height_cm = self._resolve_height_cm(spec, flower_query)
         is_fixed = "fixed_item_rub" in spec
         is_even = (not is_fixed) and (count % 2 == 0)
 
@@ -334,7 +335,7 @@ class BouquetCalculator:
         quotes: list[PriceQuote] = []
 
         for m in re.finditer(
-            r"(?<!\d)(\d{1,3})\s*(?:шт\.?|штук|веток|роз[аыу]?|пион[аовы]*|хризантем[аыу]*|гортензи[ийяю]*|эустом[аыу]*)?\s*([^\d\n,.?!;:]{0,36})",
+            r"(?<!\d)(\d{1,3})\s*(?:шт\.?|штук|веток|роз[аыу]?|пион[аовы]*|хризантем[аыу]*|гортензи[ийяю]*|эустом[аыу]*)?\s*([^\d\n,.?!;:]{0,36})(?:\s*((?:50|60|70)\s*(?:см|cm)\b))?",
             text,
             re.I,
         ):
@@ -348,16 +349,18 @@ class BouquetCalculator:
                 re.I,
             ):
                 continue
+            phrase = m.group(0)
             q = self.quote(
-                m.group(0),
+                phrase,
                 count=n,
                 district_text=combined_ctx,
                 is_preorder=is_preorder,
                 is_repeat_order=is_repeat_order,
             )
             if q is None and listing_title:
+                # Keep height token from customer phrase while borrowing flower alias from listing title
                 q = self.quote(
-                    f"{m.group(0)} {listing_title}",
+                    f"{phrase} {listing_title}",
                     count=n,
                     district_text=combined_ctx,
                     is_preorder=is_preorder,
@@ -370,4 +373,13 @@ class BouquetCalculator:
                 for existing in quotes
             ):
                 quotes.append(q)
+
+        # Standalone fixed-price NY nobilis composition asked without an explicit "1 шт" count
+        if (
+            re.search(r"(?:новогодн|зимн)[а-яё]+\s+композици", text, re.I)
+            and not any(q.flower_key == "ny_nobilis" for q in quotes)
+        ):
+            q_ny = self.quote("новогодняя композиция из нобилиса", count=1, district_text=combined_ctx, is_preorder=is_preorder, is_repeat_order=is_repeat_order)
+            if q_ny:
+                quotes.append(q_ny)
         return quotes
