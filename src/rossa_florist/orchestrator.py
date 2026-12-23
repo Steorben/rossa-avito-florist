@@ -1,24 +1,25 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import re
 import time
 from typing import Any, Protocol
 
 from rossa_florist.avito_adapter import AvitoApiError
 from rossa_florist.calculator import BouquetCalculator
+from rossa_florist.catalog import BouquetCatalog, customer_asked_for_bouquet_examples
 from rossa_florist.domain import AgentDecision, ListingContext
 from rossa_florist.florist_llm import sanitize_outgoing_reply
 from rossa_florist.memory import SessionStore
 
-# Triggers that MUST be handed to a live florist with a Telegram alert instead of guessing
 GALLERY_PHOTO_INDEX_RE = re.compile(
     r"(?:на|со|как\s+на|букет\s+на)\s*(?:[2-9]|втор[оаы][йм]|треть[еи][йм]|четверт[оы][йм]|пят[оы][йм]|последн[еи][йм])\s*(?:-\s*[йм]\s*)?(?:фот[оке]|картинк[еи]|слайд[еу])",
     re.I,
 )
 LIVE_FRIDGE_PHOTO_RE = re.compile(
-    r"(?:сфотк[а-я]*|сфотограф[а-я]*|пришл[ите]+\s+жив[а-я]+\s+фото|фото\s+из\s+холодильник|покаж[ите]+\s+что\s+сейчас\s+на\s+витрин)",
+    r"(?:сфотк[а-я]*|сфотограф[а-я]*|пришл[ите]+\s+жив[а-я]+\s+фото\s+(?:с\s+витрин|из\s+холодильник)|фото\s+из\s+холодильник|покаж[ите]+\s+что\s+сейчас\s+на\s+витрин)",
     re.I,
 )
 COMPLAINT_RE = re.compile(
@@ -29,10 +30,15 @@ PAYMENT_STAGE_RE = re.compile(
     r"(?:куда\s+(?:оплат|перевод|перевест|скид)|реквизит|сбп|номер\s+для\s+перевод|готов[аы]?\s+оплат|беру[,\s!]|оформляйте)",
     re.I,
 )
+REPEAT_ORDER_RE = re.compile(
+    r"(?:уже\s+(?:заказывал|покупал|брал)[аи]?\s+у\s+вас|повторн[а-я]+\s+заказ|второй\s+раз\s+у\s+вас)",
+    re.I,
+)
 
 
 class AvitoSendPort(Protocol):
     def send_text(self, chat_id: str, text: str) -> str: ...
+    def send_image(self, chat_id: str, image_path: str | Path) -> str: ...
 
 
 class CrmAlertPort(Protocol):
@@ -46,14 +52,15 @@ class BrainPort(Protocol):
 
 @dataclass
 class ProcessResult:
-    status: str  # replied | escalated | send_failed_escalated | paused_by_human | no_unread_customer_turn | dry_run
+    status: str
     reply_text: str = ""
     provider: str = ""
     escalation_reason: str = ""
+    sent_photo_ids: list[str] = field(default_factory=list)
 
 
 class FloristOrchestrator:
-    """Coordinates memory, deterministic pricing, LLM decision, Avito delivery, and Telegram CRM escalation."""
+    """Coordinates memory, deterministic +5% pricing, server photo catalog, LLM decision, Avito & Telegram CRM."""
 
     def __init__(
         self,
@@ -64,6 +71,7 @@ class FloristOrchestrator:
         avito: AvitoSendPort,
         crm: CrmAlertPort,
         shop_user_id: int,
+        catalog: BouquetCatalog | None = None,
         human_pause_seconds: int = 12 * 3600,
         dry_run: bool = False,
     ) -> None:
@@ -72,6 +80,7 @@ class FloristOrchestrator:
         self._brain = brain
         self._avito = avito
         self._crm = crm
+        self._catalog = catalog
         self._shop_uid = int(shop_user_id)
         self._human_pause_sec = human_pause_seconds
         self._dry_run = dry_run
@@ -102,7 +111,6 @@ class FloristOrchestrator:
         if not history or history[-1].role != "customer":
             return ProcessResult(status="no_unread_customer_turn")
 
-        # Combine consecutive trailing customer messages into one turn (customers often send 2-3 short lines)
         trailing_customer: list[str] = []
         for m in reversed(history):
             if m.role == "customer":
@@ -110,14 +118,14 @@ class FloristOrchestrator:
                     trailing_customer.append(m.text)
             else:
                 break
-        latest_text = "\n".join(reversed(trailing_customer)).strip()
-        if not latest_text:
-            latest_text = "[Клиент отправил изображение без текста]"
+        latest_text = "\n".join(reversed(trailing_customer)).strip() or "[Клиент отправил изображение без текста]"
 
         already_greeted = self._store.already_greeted_recently(chat_id, now_ts=now)
         deal = self._store.get_deal_state(chat_id)
+        if REPEAT_ORDER_RE.search(latest_text) and not deal.is_repeat_customer:
+            deal.is_repeat_customer = True
+            self._store.save_deal_state(chat_id, deal)
 
-        # 1. Deterministic hard-escalation checks BEFORE LLM can hallucinate
         hard_reason = self._check_hard_escalation(latest_text)
         if hard_reason:
             ack = self._polite_handoff_line(latest_text, already_greeted=already_greeted, customer_name=customer_name)
@@ -131,16 +139,30 @@ class FloristOrchestrator:
                 now_ts=now,
             )
 
-        # 2. Deterministic price quotes from calculator
         hist_blob = " ".join(m.text for m in history[-8:])
-        quotes = self._calc.extract_quotes_from_text(latest_text, listing_title=listing.title, history_text=hist_blob)
+        quotes = self._calc.extract_quotes_from_text(
+            latest_text,
+            listing_title=listing.title,
+            history_text=hist_blob,
+            is_repeat_order=deal.is_repeat_customer,
+        )
 
-        # Astrakhan local time (UTC+4)
+        allow_photo_attach = customer_asked_for_bouquet_examples(latest_text)
+        catalog_matches = (
+            self._catalog.match(
+                f"{latest_text} {listing.title}",
+                target_budget_rub=deal.target_budget_rub,
+                exclude_ids=deal.sent_photo_ids,
+                limit=4,
+            )
+            if self._catalog is not None
+            else []
+        )
+
         ast_dt = datetime.fromtimestamp(now, tz=timezone(timedelta(hours=4)))
         now_str = ast_dt.strftime("%d.%m.%Y %H:%M")
         is_open = 10 <= ast_dt.hour < 21
 
-        # 3. LLM Decision
         decision = self._brain.decide(
             customer_name=customer_name,
             listing=listing,
@@ -149,6 +171,8 @@ class FloristOrchestrator:
             latest_customer_text=latest_text,
             quotes=quotes,
             already_greeted=already_greeted,
+            catalog_matches=catalog_matches,
+            allow_photo_attach=allow_photo_attach,
             now_str=now_str,
             is_open_now=is_open,
         )
@@ -157,7 +181,6 @@ class FloristOrchestrator:
             self._store.save_deal_state(chat_id, decision.updated_deal)
             deal = decision.updated_deal
 
-        # Silent escalation (e.g. LLM outage) -> alert Telegram immediately, send nothing broken to buyer
         if decision.action == "escalate_silent" or not decision.reply_text:
             reason = decision.escalation_reason or "Требуется ручной ответ флориста"
             self._store.pause_for_human(chat_id, duration_sec=self._human_pause_sec, now_ts=now)
@@ -182,9 +205,13 @@ class FloristOrchestrator:
         )
 
         if self._dry_run:
-            return ProcessResult(status="dry_run", reply_text=clean_reply, provider=decision.provider_used)
+            return ProcessResult(
+                status="dry_run",
+                reply_text=clean_reply,
+                provider=decision.provider_used,
+                sent_photo_ids=list(decision.attach_photo_ids),
+            )
 
-        # 4. Send to Avito (catching HTTP 402 or transport errors -> immediate Telegram alert with ready draft!)
         try:
             sent_id = self._avito.send_text(chat_id, clean_reply)
             self._store.record_bot_reply(chat_id, sent_id, clean_reply, created_ts=now)
@@ -205,6 +232,29 @@ class FloristOrchestrator:
                 provider=decision.provider_used,
                 escalation_reason=reason,
             )
+
+        sent_photos: list[str] = []
+        if self._catalog is not None and decision.attach_photo_ids and hasattr(self._avito, "send_image"):
+            for pid in decision.attach_photo_ids[:2]:
+                img_path = self._catalog.resolve_photo_path(pid)
+                if img_path is None:
+                    continue
+                try:
+                    img_msg_id = self._avito.send_image(chat_id, img_path)
+                    self._store.record_bot_reply(chat_id, img_msg_id, f"[Фото букета {pid}]", created_ts=now)
+                    sent_photos.append(pid)
+                except AvitoApiError as img_err:
+                    self._crm.send_escalation(
+                        chat_id=chat_id,
+                        customer_name=customer_name,
+                        listing_title=listing.title,
+                        listing_url=listing.url,
+                        customer_text=latest_text,
+                        reason=f"Текст отправлен, но фото {pid} не загрузилось (HTTP {img_err.status_code}): {img_err.detail}",
+                    )
+            if sent_photos:
+                deal.sent_photo_ids = list(dict.fromkeys([*deal.sent_photo_ids, *sent_photos]))
+                self._store.save_deal_state(chat_id, deal)
 
         if decision.order_ready_summary:
             self._crm.send_order_card(
@@ -231,9 +281,15 @@ class FloristOrchestrator:
                 reply_text=clean_reply,
                 provider=decision.provider_used,
                 escalation_reason=reason,
+                sent_photo_ids=sent_photos,
             )
 
-        return ProcessResult(status="replied", reply_text=clean_reply, provider=decision.provider_used)
+        return ProcessResult(
+            status="replied",
+            reply_text=clean_reply,
+            provider=decision.provider_used,
+            sent_photo_ids=sent_photos,
+        )
 
     def _check_hard_escalation(self, text: str) -> str:
         if COMPLAINT_RE.search(text):
@@ -247,10 +303,10 @@ class FloristOrchestrator:
     def _polite_handoff_line(self, text: str, *, already_greeted: bool, customer_name: str) -> str:
         prefix = "" if already_greeted else f"Здравствуйте{f', {customer_name}' if customer_name else ''}! "
         if COMPLAINT_RE.search(text):
-            return f"{prefix}Нам очень жаль, что возникла такая ситуация. Уже передала ваш диалог руководителю салона — сейчас подключимся и всё решим."
+            return f"{prefix}Очень жаль, что так вышло. Уже передала ваш чат руководителю салона — сейчас подключимся и всё решим."
         if GALLERY_PHOTO_INDEX_RE.search(text):
-            return f"{prefix}Сейчас сверю именно это фото из объявления с флористом у витрины и через пару минут напишу точную стоимость."
-        return f"{prefix}Сейчас попрошу флориста сделать живое фото с витрины и сразу пришлю вам сюда."
+            return f"{prefix}Сейчас сверю именно это фото из объявления с витриной и через пару минут напишу точную цену)"
+        return f"{prefix}Сейчас сфотографируем цветы с витрины и сразу пришлю вам сюда)"
 
     def _deliver_and_escalate(
         self,

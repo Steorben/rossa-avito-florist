@@ -7,7 +7,14 @@ import time
 from typing import Any
 import httpx
 
-from rossa_florist.domain import AgentDecision, ChatMessage, DealState, ListingContext, PriceQuote
+from rossa_florist.domain import (
+    AgentDecision,
+    BouquetCatalogItem,
+    ChatMessage,
+    DealState,
+    ListingContext,
+    PriceQuote,
+)
 
 DOUBT_RE = re.compile(
     r"подума[юем]|посовету|дорого(?:вато)?|не\s+уверен|сомнева|а\s+точно|точь[\s\-]*в[\s\-]*точь|"
@@ -31,21 +38,42 @@ FORBIDDEN_EXT_RE = re.compile(
     re.I,
 )
 
+ROBOTIC_FLUFF_RE = re.compile(
+    r"(?:это\s+отличн[а-я]+\s+(?:вариант|выбор|решение)(?:\s+для\s+сюрприза)?[!.,\s]*|"
+    r"прекрасн[а-я]+\s+выбор[!.,\s]*|великолепн[а-я]+\s+выбор[!.,\s]*)",
+    re.I,
+)
+
+INCLUDED_IN_PRICE_RE = re.compile(
+    r",?\s*(?:в\s+(?:эту\s+)?(?:стоимость|цену|сумму)\s+(?:уже\s+)?(?:включен[аыо]?|вход[ия]т)\s+([^.!?\n]+)|"
+    r"([^,.!?\n]*?(?:упаковк|доставк)[^,.!?\n]*?)\s+(?:уже\s+)?(?:включен[аыо]?|вход[ия]т)\s+в\s+(?:эту\s+)?(?:стоимость|цену|сумму))",
+    re.I,
+)
+
 
 def detect_customer_doubt(text: str) -> bool:
     return bool(DOUBT_RE.search(text or ""))
 
 
+def _rewrite_included_to_gift(match: re.Match[str]) -> str:
+    items = (match.group(1) or match.group(2) or "упаковка и доставка по городу").strip()
+    return f", а {items} будут вам в подарок"
+
+
 def sanitize_outgoing_reply(text: str, *, already_greeted: bool, allow_sbp_phone: bool = False) -> str:
-    """Deterministic post-filter guaranteeing zero leaked flags, zero repeat greetings, and Avito anti-ban safety."""
+    """Deterministic post-filter guaranteeing live tone, gift framing, zero leaked flags, and Avito anti-ban safety."""
     cleaned = INTERNAL_FLAG_RE.sub("", text or "").strip()
+
+    # Strip obvious AI/bot clichés ("Это отличный вариант для сюрприза!", "деликатно свяжемся")
+    cleaned = ROBOTIC_FLUFF_RE.sub("", cleaned).strip()
+    cleaned = re.sub(r"\bделикатно\s+(свяжемся|уточним|позвоним|напишем)\b", r"\1", cleaned, flags=re.I)
+
+    # Never frame packaging/delivery as "included in price" (prevents discount haggling to remove wrap)
+    cleaned = INCLUDED_IN_PRICE_RE.sub(_rewrite_included_to_gift, cleaned)
 
     if already_greeted:
         cleaned = GREETING_PREFIX_RE.sub("", cleaned).strip()
-        if cleaned:
-            cleaned = cleaned[0].upper() + cleaned[1:]
 
-    # Strip external links, @handles, and forbidden messenger names (Avito anti-ban)
     if FORBIDDEN_EXT_RE.search(cleaned):
         cleaned = FORBIDDEN_EXT_RE.sub("", cleaned)
         cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,.-")
@@ -53,8 +81,9 @@ def sanitize_outgoing_reply(text: str, *, already_greeted: bool, allow_sbp_phone
     if not allow_sbp_phone:
         cleaned = re.sub(r"(?:\+7|8)\s*\(?989\)?[\s\-]*535[\s\-]*78[\s\-]*02", "", cleaned).strip()
 
-    # Collapse excessive blank lines
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    if cleaned:
+        cleaned = cleaned[0].upper() + cleaned[1:]
     return cleaned
 
 
@@ -68,6 +97,10 @@ RESPONSE_JSON_SCHEMA: dict[str, Any] = {
         "reply_text": {"type": "STRING"},
         "escalation_reason": {"type": "STRING"},
         "doubt_detected": {"type": "BOOLEAN"},
+        "attach_photo_ids": {
+            "type": "ARRAY",
+            "items": {"type": "STRING"},
+        },
         "order_ready_summary": {"type": "STRING"},
         "updated_deal": {
             "type": "OBJECT",
@@ -82,6 +115,7 @@ RESPONSE_JSON_SCHEMA: dict[str, Any] = {
                 },
                 "delivery_address": {"type": "STRING"},
                 "recipient_phone": {"type": "STRING"},
+                "is_repeat_customer": {"type": "BOOLEAN"},
             },
         },
     },
@@ -90,7 +124,7 @@ RESPONSE_JSON_SCHEMA: dict[str, Any] = {
 
 
 class FloristBrain:
-    """Deep LLM decision module with compact human persona, doubt handling, and fast Gemini cascade."""
+    """Deep LLM decision module with casual-live human persona, gift framing, and fast Gemini cascade."""
 
     def __init__(
         self,
@@ -117,7 +151,6 @@ class FloristBrain:
         self._cooldown_until[(api_key, model)] = time.monotonic() + seconds
 
     def describe_image(self, image_url: str) -> str:
-        """Fetch an image and get a short 1-sentence florist description for memory caching."""
         if not image_url or not self._keys:
             return ""
         try:
@@ -144,7 +177,13 @@ class FloristBrain:
                     ],
                     "generationConfig": {"temperature": 0.2, "maxOutputTokens": 120},
                 }
-                for m in ("gemini-3.8-flash", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview"):
+                for m in (
+                    "gemini-3.8-flash",
+                    "gemini-3.5-flash",
+                    "gemini-3-flash-preview",
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.1-flash-lite-preview",
+                ):
                     r = client.post(
                         f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
                         params={"key": self._keys[0]},
@@ -167,57 +206,81 @@ class FloristBrain:
         deal: DealState,
         history: list[ChatMessage],
         quotes: list[PriceQuote],
+        catalog_matches: list[BouquetCatalogItem] | None,
+        allow_photo_attach: bool,
         already_greeted: bool,
         doubt_flag: bool,
         now_str: str,
         is_open_now: bool,
     ) -> str:
         greet_rule = (
-            "СТРОГО НЕ здоровайся повторно («Здравствуйте», «Добрый день» запрещены) — диалог уже идёт, отвечай сразу по сути."
+            "СТРОГО НЕ здоровайся повторно («Здравствуйте», «Добрый день» запрещены) — переписка уже идёт, отвечай сразу по делу."
             if already_greeted
-            else f"Поздоровайся один раз («Здравствуйте{f', {customer_name}' if customer_name else ''}!») и сразу переходи к сути."
+            else f"Поздоровайся один раз («Здравствуйте{f', {customer_name}' if customer_name else ''}!») и сразу отвечай по делу."
         )
         doubt_rule = (
-            "\nЧУВСТВУЕТСЯ СОМНЕНИЕ КЛИЕНТА: ответь особенно тепло и спокойно, без давления. "
-            "Сними тревогу фактом: перед выездом курьера мы обязательно пришлём живое фото и видео именно вашего собранного букета "
-            "на согласование, сохраним сорт, оттенок и объём (или предложи 2 комфортных варианта по бюджету)."
+            "\nКЛИЕНТ СОМНЕВАЕТСЯ ИЛИ ПИШЕТ «ПОДУМАЮ»: ответь легко, по-человечески и без давления. "
+            "Успокой простым фактом: перед отправкой скинем сюда живое фото и видео именно вашего букета, "
+            "или предложи 2 понятных варианта по бюджету."
             if doubt_flag
             else ""
         )
         quotes_block = (
-            "\nТОЧНЫЕ РАСЧЁТЫ КАЛЬКУЛЯТОРА (используй эти суммы до рубля, НЕ пересчитывай сам):\n- "
+            "\nТОЧНЫЕ РАСЧЁТЫ КАЛЬКУЛЯТОРА (называй строго эти суммы с учётом +5% на букет, НЕ пересчитывай сам):\n- "
             + "\n- ".join(q.prompt_instruction for q in quotes)
             if quotes
             else ""
         )
+        catalog_block = ""
+        if catalog_matches:
+            lines = [
+                f"- ID `{b.id}`: {b.title} ({b.composition}) — **{b.price_rub} ₽**"
+                for b in catalog_matches
+            ]
+            attach_note = (
+                "Клиент попросил показать варианты/фото — можешь выбрать 1–2 подходящих ID и передать их в `attach_photo_ids` (назови их точную цену из списка)."
+                if allow_photo_attach
+                else "Клиент НЕ просил присылать фото — оставь `attach_photo_ids` пустым `[]`."
+            )
+            catalog_block = "\nГОТОВЫЕ БУКЕТЫ НА СЕРВЕРЕ (живые фото РОССА):\n" + "\n".join(lines) + f"\n{attach_note}\n"
+
         listing_note = (
             f"Объявление клиента: «{listing.title}» (цена в шапке: {listing.price_rub or '?'} ₽)."
-            + (f" Что на обложке: {listing.main_image_vision_note}" if listing.main_image_vision_note else "")
+            + (f" На обложке: {listing.main_image_vision_note}" if listing.main_image_vision_note else "")
         )
         hours_note = (
             f"Сейчас в Астрахани {now_str}, салон открыт (10:00–21:00)."
             if is_open_now
-            else f"Сейчас в Астрахани {now_str} (вне часов работы 10:00–21:00 — при необходимости упомяни, что сборка/доставка с 10:00 утра, но не более 1 раза)."
+            else f"Сейчас в Астрахани {now_str} (вне часов 10:00–21:00 — если речь о доставке рано утром, максимум 1 раз упомяни открытие в 10:00)."
         )
 
         return (
-            "Ты — живая, внимательная флористка цветочного бутика «РОССА» (г. Астрахань, ул. Автомобильная, 4, в здании «Пятёрочки»).\n"
+            "Ты — живая флористка цветочного салона «РОССА» в Астрахани (ул. Автомобильная, 4, в здании «Пятёрочки»), отвечаешь покупателю с рабочего телефона в чате Авито.\n"
             f"{hours_note}\n"
             f"{greet_rule}\n\n"
-            "СТИЛЬ ОБЩЕНИЯ:\n"
-            "- Культурный, приветливый, располагающий, без заискивания, без канцелярита и без штампа «Готовы оформить заказ?».\n"
-            "- Коротко: 1–3 естественных предложения, в конце — один мягкий вопрос по делу (выбор времени, оттенка или формата получения).\n"
-            "- Никогда не пиши, что ты бот/ИИ. Запрещены ссылки, @ники и слова Telegram/WhatsApp/ВК.\n\n"
-            "ПАМЯТЬ СДЕЛКИ И ПРАВИЛА:\n"
+            "КАК ОБЩАТЬСЯ ЖИВО (БЕЗ ЭФФЕКТА БОТА):\n"
+            "- Пиши просто и естественно, как живой человек в мессенджере: 1–2 коротких предложения (редко 3), допустима одна лёгкая скобка «)» в конце дружелюбной фразы.\n"
+            "- КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНЫ нейросетевые штампы: «Это отличный вариант для сюрприза», «Мы деликатно свяжемся», «Прекрасный выбор», «С радостью подготовим», «Безупречный», «Готовы оформить заказ?».\n"
+            "- Пример живого ответа про доставку-сюрприз по номеру получателя: «Конечно, мы свяжемся с получателем и всё уточним) Время и адрес доставки. Скидывайте номер телефона.»\n"
+            "- КРИТИЧЕСКОЕ ПРАВИЛО ПРО УПАКОВКУ И ДОСТАВКУ: НИКОГДА не пиши «в эту стоимость уже включена упаковка и доставка» или «упаковка входит в цену» (иначе просят скидку без упаковки!). Всегда говори, что **упаковка, средство для ухода (и доставка по городу от порога) будут вам в подарок**!\n"
+            "- Никогда не признавайся, что ты бот/ИИ. Запрещены ссылки, @ники и слова Telegram/WhatsApp/ВК/Instagram.\n\n"
+            "АКТУАЛЬНЫЕ ЦЕНЫ ЗА СТЕБЕЛЬ (при сборке букета действует наценка +5% к букету; хризантемы Бигуди НЕТ в наличии):\n"
+            "- Нобилис ветка: 1 000 ₽ | Новогодняя композиция из нобилиса: 2 500 ₽ | Пионы: 750 ₽ (без скидок на объём) | Гортензия: 800 ₽\n"
+            "- Кустовые розы Грув, Бомбастик, Джульетта, Сильва Пинк: по 500 ₽/ветка | Кустовая 50 см: 450 ₽\n"
+            "- Эксплорер: 50 см — 275 ₽, 60 см — 300 ₽ (от 25+ шт. — 275 ₽), 70 см — 325 ₽\n"
+            "- Мандарин Экспрешн: 50 см — 250 ₽, 60 см — 325 ₽, 70 см — 350 ₽ | Кэндилайт: 60 см — 320 ₽ (от 25+ — 300 ₽), 70 см — 350 ₽\n"
+            "- Ред Монстер: 335 ₽ | Пинк Флойд: 325 ₽ | Кантри Блюз: 320 ₽ | Синие розы: 399 ₽ (предзаказ НГ 365 ₽, 51+ по предзаказу 320 ₽)\n"
+            "- Хризантема одноголовая: 350 ₽ | Хризантема кустовая Алтай: 320 ₽ | Эустома: 350 ₽ | Гипсофила: 250 ₽ | Диантус: 150 ₽ | Хлопок и статица: 100 ₽\n"
+            "- БЕСПЛАТНАЯ ДОСТАВКА В ПОДАРОК ПО ГОРОДУ: на 1-й заказ от **3 500 ₽** (на повторные заказы — от **4 500 ₽**). Ниже порога — 500 ₽ по городу (+300 ₽ Трусово, Бабаевского, Солянка, 30-ка, за 1-ю Котельную).\n\n"
+            "ПАМЯТЬ СДЕЛКИ И ЭСКАЛАЦИЯ:\n"
             f"- {listing_note}\n"
-            f"- Текущая память по этому клиенту (НЕ теряй дату и договорённости!): {deal.model_dump_json()}\n"
-            "- ДОСТАВКА-СЮРПРИЗ ПО НОМЕРУ ПОЛУЧАТЕЛЯ: если клиент хочет дать телефон получательницы, чтобы мы сами уточнили у неё адрес и удобное время — "
-            "тепло подтверди, что мы так делаем (деликатно свяжемся в день доставки или накануне), поставь delivery_mode='ask_recipient_by_phone' и БОЛЬШЕ НЕ проси адрес у заказчика.\n"
-            "- РЕКВИЗИТЫ ОПЛАТЫ: номер СБП +7 (989) 535-78-02 (Сбербанк или Альфа-Банк, Кучерявенко К., предоплата 50% для брони к дате) давай ТОЛЬКО когда букет, дата и способ получения уже согласованы.\n"
-            "- ЧЕСТНАЯ ЭСКАЛАЦИЯ: если клиент просит живое фото прямо сейчас из холодильника, спрашивает про конкретное фото №2/№3 из объявления, жалуется или просит нестандартную скидку — "
-            "поставь action='escalate_after_reply', напиши короткую живую фразу («Сейчас уточню у флориста у витрины и сразу напишу вам») и заполни escalation_reason."
+            f"- Память по этому клиенту (держи дату и договорённости!): {deal.model_dump_json()}\n"
+            "- СЮРПРИЗ ПО НОМЕРУ ПОЛУЧАТЕЛЯ: если заказчик даёт телефон получателя, чтобы мы сами узнали время и адрес — подтверди живо («Конечно, свяжемся с получателем и всё уточним) Время и адрес доставки»), поставь delivery_mode='ask_recipient_by_phone' и адрес у заказчика НЕ проси.\n"
+            "- ОПЛАТА СБП: +7 (989) 535-78-02 (Сбербанк или Альфа-Банк, Кучерявенко К., предоплата 50% для брони, остаток после живого фото готового букета) — ТОЛЬКО когда букет, дата и доставка/самовывоз согласованы.\n"
+            "- ЧЕСТНАЯ ЭСКАЛАЦИЯ: если просят живое фото с витрины прямо сейчас, спрашивают конкретное фото №2/№3 из объявления, жалуются или просят нестандартную скидку — action='escalate_after_reply', коротко ответь («Сейчас уточню у флориста у витрины и сразу отпишусь)») и укажи escalation_reason."
             f"{doubt_rule}"
-            f"{quotes_block}\n"
+            f"{quotes_block}"
+            f"{catalog_block}\n"
         )
 
     def decide(
@@ -230,6 +293,8 @@ class FloristBrain:
         latest_customer_text: str,
         quotes: list[PriceQuote],
         already_greeted: bool,
+        catalog_matches: list[BouquetCatalogItem] | None = None,
+        allow_photo_attach: bool = False,
         now_str: str = "14:00",
         is_open_now: bool = True,
     ) -> AgentDecision:
@@ -246,6 +311,8 @@ class FloristBrain:
             deal=deal,
             history=history,
             quotes=quotes,
+            catalog_matches=catalog_matches,
+            allow_photo_attach=allow_photo_attach,
             already_greeted=already_greeted,
             doubt_flag=doubt_flag,
             now_str=now_str,
@@ -335,12 +402,18 @@ class FloristBrain:
                                         setattr(updated_deal, fld, val.strip())
                                 if isinstance(ud.get("agreed_price_rub"), int) and ud["agreed_price_rub"] > 0:
                                     updated_deal.agreed_price_rub = ud["agreed_price_rub"]
+                                if isinstance(ud.get("is_repeat_customer"), bool):
+                                    updated_deal.is_repeat_customer = ud["is_repeat_customer"]
+
+                            raw_attach = parsed.get("attach_photo_ids") or []
+                            attach_ids = [str(x).strip() for x in raw_attach if str(x).strip()][:2] if allow_photo_attach else []
 
                             return AgentDecision(
                                 action=parsed.get("action", "reply"),
                                 reply_text=str(parsed.get("reply_text") or "").strip(),
                                 escalation_reason=str(parsed.get("escalation_reason") or "").strip(),
                                 doubt_detected=bool(parsed.get("doubt_detected") or doubt_flag),
+                                attach_photo_ids=attach_ids,
                                 order_ready_summary=str(parsed.get("order_ready_summary") or "").strip(),
                                 updated_deal=updated_deal,
                                 provider_used=model,
@@ -351,8 +424,7 @@ class FloristBrain:
                             last_err = f"{model} error: {exc}"
                             break
 
-        # NEVER send a dumb canned template on failure — escalate silently to human florist!
         return AgentDecision(
             action="escalate_silent",
-            escalation_reason=f"Все модели ИИ временно недоступны ({last_err}). Ответьте клиенту вручную.",
+            escalation_reason=f"Все модели ИИ временно недоступны ({last_err}) — ответьте клиенту вручную.",
         )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 import re
 import time
 from typing import Any
@@ -88,7 +89,6 @@ class AvitoAdapter:
             )
             if r.status_code != 200:
                 raise AvitoApiError(r.status_code, r.text[:240])
-            # Avito returns newest-first; reverse to chronological oldest-first
             return list(reversed(r.json().get("messages") or []))
 
     def mark_read(self, chat_id: str) -> None:
@@ -110,3 +110,29 @@ class AvitoAdapter:
             if r.status_code not in (200, 201):
                 raise AvitoApiError(r.status_code, r.text[:300])
             return str(r.json().get("id") or f"sent_{int(time.time())}")
+
+    def send_image(self, chat_id: str, image_path: str | Path) -> str:
+        path = Path(image_path)
+        mime = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
+        with httpx.Client(timeout=25.0) as http:
+            tok = self._get_token(http)
+            up = http.post(
+                f"https://api.avito.ru/messenger/v1/accounts/{self.user_id}/images",
+                headers={"Authorization": f"Bearer {tok}"},
+                files={"uploadfile[]": (f"bouquet{path.suffix.lower() or '.jpg'}", path.read_bytes(), mime)},
+            )
+            if up.status_code not in (200, 201):
+                raise AvitoApiError(up.status_code, f"Image upload failed: {up.text[:240]}")
+            up_data = up.json()
+            if not isinstance(up_data, dict) or not up_data:
+                raise AvitoApiError(502, "Empty image upload payload from Avito")
+            image_id = str(next(iter(up_data.keys())))
+
+            sent = http.post(
+                f"https://api.avito.ru/messenger/v1/accounts/{self.user_id}/chats/{chat_id}/messages/image",
+                headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+                json={"image_id": image_id},
+            )
+            if sent.status_code not in (200, 201):
+                raise AvitoApiError(sent.status_code, f"Image send failed: {sent.text[:240]}")
+            return str(sent.json().get("id") or f"img_{image_id}")

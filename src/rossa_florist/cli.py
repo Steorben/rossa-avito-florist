@@ -8,6 +8,7 @@ import time
 
 from rossa_florist.avito_adapter import AvitoAdapter, parse_listing_context
 from rossa_florist.calculator import BouquetCalculator
+from rossa_florist.catalog import BouquetCatalog
 from rossa_florist.domain import DealState, ListingContext
 from rossa_florist.florist_llm import FloristBrain
 from rossa_florist.memory import SessionStore
@@ -30,6 +31,10 @@ class _ConsoleAvitoStub:
     def send_text(self, chat_id: str, text: str) -> str:
         return f"sim_{chat_id}_{int(time.time() * 1000)}"
 
+    def send_image(self, chat_id: str, image_path: str | Path) -> str:
+        print(f"  [AVITO PHOTO ATTACHED]: {Path(image_path).name}")
+        return f"sim_img_{chat_id}_{int(time.time() * 1000)}"
+
 
 class _ConsoleCrmStub:
     def send_escalation(self, **kwargs) -> None:
@@ -47,6 +52,10 @@ def run_simulation(root: Path) -> int:
         return 1
 
     calc = BouquetCalculator.from_yaml(root / "config" / "pricing.yaml")
+    catalog = BouquetCatalog.from_json(
+        root / "config" / "bouquets_catalog.json",
+        root / os.environ.get("ROSSA_PHOTOS_DIR", "bouquet_photos"),
+    )
     brain = FloristBrain(api_keys=keys, models=models)
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -57,23 +66,24 @@ def run_simulation(root: Path) -> int:
             brain=brain,
             avito=_ConsoleAvitoStub(),
             crm=_ConsoleCrmStub(),
+            catalog=catalog,
             shop_user_id=360332467,
         )
 
         scenarios = [
             {
-                "title": "1. Кейс Андрея: память на 24 января + доставка-сюрприз по номеру девушки + баннер Авито",
+                "title": "1. Кейс Андрея: живой стиль без клише + память на 24 января + доставка-сюрприз по номеру девушки",
                 "chat_id": "sim_andrey",
                 "customer": "Андрей",
                 "listing": ListingContext(item_id=4433334690, title="Пионовидные розы букет / бесплатная доставка", price_rub=500),
-                "preset_deal": DealState(bouquet_summary="Букет кустовых пионовидных роз", agreed_price_rub=3800, delivery_date_text="24 января"),
+                "preset_deal": DealState(bouquet_summary="Букет кустовых пионовидных роз Грув", agreed_price_rub=3990, delivery_date_text="24 января"),
                 "turns": [
                     "Хорошо 24 января. И надо будет доставку сделать",
                     "Надо будет еще уточнить ну скорее всего в районе обеда. Получится так я вам номер телефона девушки скину вы у нее всё уточните? Просто спросите доставка цветов куда и когда будет лучше?",
                 ],
             },
             {
-                "title": "2. Точные цены: 25 Эксплорер, 25 Ред Монстер и сомнение клиента",
+                "title": "2. Наценка +5% и упаковка/доставка В ПОДАРОК: 25 Ред Монстер и 25 Эксплорер",
                 "chat_id": "sim_roses",
                 "customer": "Дмитрий",
                 "listing": ListingContext(item_id=8644881461, title="Розы Ред Монстер красные пионовидные Эквадор", price_rub=335),
@@ -84,23 +94,23 @@ def run_simulation(root: Path) -> int:
                 ],
             },
             {
-                "title": "3. Вопрос по конкретному 2-му фото в объявлении -> честная эскалация в Telegram",
-                "chat_id": "sim_photo2",
-                "customer": "Елена",
-                "listing": ListingContext(item_id=3569537437, title="Авторские букеты с пионами, розами и гортензией", price_rub=750, url="https://www.avito.ru/item/3569537437"),
+                "title": "3. Бигуди нет в наличии -> предложение Алтай (320 ₽) / одноголовой (350 ₽)",
+                "chat_id": "sim_bigudi",
+                "customer": "Ирина",
+                "listing": ListingContext(item_id=4464680029, title="Хризантема шаровидная букет", price_rub=350),
                 "preset_deal": None,
                 "turns": [
-                    "Здравствуйте! Подскажите стоимость букета как на 2 фото в объявлении?",
+                    "Здравствуйте! Есть 9 хризантем Бигуди?",
                 ],
             },
             {
-                "title": "4. Пионы по новой цене 750 ₽ без скидок на объём",
+                "title": "4. Пионы 750 ₽ + 5% на букет без скидок на объём",
                 "chat_id": "sim_peony",
                 "customer": "Марина",
                 "listing": ListingContext(item_id=3889126608, title="Пионы по 750 21/31/51 доставка Астрахань", price_rub=750),
                 "preset_deal": None,
                 "turns": [
-                    "Здравствуйте! Сколько будут стоить 7 пионов в упаковке? А на 15 штук сделаете скидку?",
+                    "Здравствуйте! Сколько будут стоить 7 пионов? А на 15 штук сделаете скидку?",
                 ],
             },
         ]
@@ -162,6 +172,10 @@ def main() -> int:
     )
     store = SessionStore(root / os.environ.get("ROSSA_DB_PATH", "data/florist_sessions.sqlite3"))
     calc = BouquetCalculator.from_yaml(root / os.environ.get("ROSSA_PRICING_PATH", "config/pricing.yaml"))
+    catalog = BouquetCatalog.from_json(
+        root / os.environ.get("ROSSA_CATALOG_PATH", "config/bouquets_catalog.json"),
+        root / os.environ.get("ROSSA_PHOTOS_DIR", "bouquet_photos"),
+    )
     brain = FloristBrain(
         api_keys=os.environ.get("GEMINI_API_KEYS", "").split(","),
         models=[m for m in os.environ.get("GEMINI_MODELS", "").split(",") if m.strip()] or None,
@@ -172,6 +186,7 @@ def main() -> int:
         brain=brain,
         avito=avito,
         crm=crm,
+        catalog=catalog,
         shop_user_id=uid,
         dry_run=dry_run,
     )

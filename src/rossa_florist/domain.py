@@ -47,8 +47,10 @@ class DealState(BaseModel):
     delivery_mode: DeliveryMode = "unknown"
     delivery_address: str = ""
     district_is_remote: bool = False
+    is_repeat_customer: bool = False
     recipient_phone: str = ""
     reference_photo_notes: list[str] = Field(default_factory=list)
+    sent_photo_ids: list[str] = Field(default_factory=list)
     off_hours_notice_date: str = ""
 
 
@@ -69,14 +71,31 @@ class PriceQuote(BaseModel):
     flower_key: str
     flower_title: str
     requested_count: int
+    in_stock: bool = True
+    height_cm: int | None = None
     is_even_request: bool = False
     is_remote_district: bool = False
     is_preorder: bool = False
+    is_repeat_order: bool = False
     requires_manager_quote: bool = False
     stock_or_preorder_note: str = ""
     primary: PriceOption
     odd_alternatives: list[PriceOption] = Field(default_factory=list)
     prompt_instruction: str = ""
+
+
+class BouquetCatalogItem(BaseModel):
+    """A real ROSSA bouquet photo stored locally on the server with verified composition and +5% price."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    filename: str
+    title: str
+    composition: str
+    price_rub: int
+    in_stock: bool = True
+    gdrive_file_id: str = ""
 
 
 class AgentDecision(BaseModel):

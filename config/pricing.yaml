@@ -9,9 +9,12 @@ shop:
   sbp_banks: "Сбербанк или Альфа-Банк"
   sbp_recipient: "Кучерявенко К."
   preorder_deposit_pct: 50
+  avito_bouquet_markup_pct: 5
 
 delivery:
   free_threshold_rub: 3500
+  free_first_order_threshold_rub: 3500
+  free_repeat_order_threshold_rub: 4500
   city_fee_below_threshold_rub: 500
   packaging_fee_rub: 300
   hidden_bundle_fee_from_threshold_rub: 300
@@ -39,36 +42,59 @@ flowers:
     allow_volume_discount: false
 
   explorer:
-    title: "Роза Эксплорер (красная, 60–70 см)"
+    title: "Роза Эксплорер (красная)"
     aliases: ["эксплорер", "explorer", "красные розы", "красных роз", "красная роза"]
+    default_height_cm: 60
     retail_rub: 300
+    heights_rub:
+      50: 275
+      60: 300
+      70: 325
     volume_tiers:
       - min_qty: 25
         unit_rub: 275
+        only_heights_cm: [60]
 
   candlelight:
-    title: "Роза Кэндилайт (кремовая, 60 см)"
-    aliases: ["кэндилайт", "кендилайт", "candlelight", "candylight", "кремовые розы", "кремовых роз"]
-    retail_rub: 350
+    title: "Роза Кэндилайт (кремовая)"
+    aliases: ["кэндилайт", "кендилайт", "кэндилай", "candlelight", "candylight", "кремовые розы", "кремовых роз"]
+    default_height_cm: 60
+    retail_rub: 320
+    heights_rub:
+      60: 320
+      70: 350
     volume_tiers:
       - min_qty: 25
         unit_rub: 300
+        only_heights_cm: [60]
 
   mandarin:
     title: "Пионовидная роза Мандарин Экспрешн"
     aliases: ["мандарин", "экспрешн", "x-pression", "mandarin"]
+    default_height_cm: 60
     retail_rub: 325
-    volume_tiers:
-      - min_qty: 25
-        unit_rub: 325
+    heights_rub:
+      50: 250
+      60: 325
+      70: 350
 
   red_monster:
     title: "Пионовидная роза Ред Монстер (с зелёной серединкой)"
     aliases: ["ред монстер", "ред монстр", "red monster"]
     retail_rub: 335
+
+  country_blues:
+    title: "Роза пионовидная Кантри Блюз (ярко-розовая)"
+    aliases: ["кантри блюз", "кантри блю", "country blues"]
+    retail_rub: 320
     volume_tiers:
       - min_qty: 25
-        unit_rub: 335
+        unit_rub: 300
+
+  pink_floyd:
+    title: "Роза Пинк Флойд / Фулл Монти (розовая)"
+    aliases: ["пинк флойд", "фулл монти", "pink floyd", "full monty"]
+    retail_rub: 325
 
   blue_rose:
     title: "Синие розы Эквадор"
@@ -90,54 +116,50 @@ flowers:
     title: "Новогодняя композиция из датской хвои нобилиса"
     aliases: ["новогодняя композиция", "новогодние композиции", "зимняя композиция", "композиция из нобилиса"]
     fixed_item_rub: 2500
+    apply_bouquet_markup: false
 
-  country_blues:
-    title: "Роза пионовидная Кантри Блюз (ярко-розовая)"
-    aliases: ["кантри блюз", "country blues"]
-    retail_rub: 350
-    volume_tiers:
-      - min_qty: 25
-        unit_rub: 300
+  spray_rose_groove:
+    title: "Кустовая пионовидная роза Грув (GROOVE)"
+    aliases: ["грув", "groove", "пионовидная кустовая", "кустовая пионовидная", "пионовидных роз", "пионовидные розы"]
+    retail_rub: 500
 
-  pink_floyd:
-    title: "Роза Пинк Флойд / Фулл Монти (розовая)"
-    aliases: ["пинк флойд", "фулл монти", "pink floyd", "full monty"]
-    retail_rub: 350
+  spray_rose_bombastic:
+    title: "Кустовая роза Бомбастик / Джульетта (60 см)"
+    aliases: ["бомбастик", "bombastic", "джульетта", "juliet"]
+    exclude_aliases: ["мисс бомбастик"]
+    retail_rub: 500
+
+  spray_rose_silva_pink:
+    title: "Кустовая роза Сильва Пинк (Silva Pink)"
+    aliases: ["сильва пинк", "сильва", "silva pink"]
+    retail_rub: 500
 
   spray_rose_50:
     title: "Кустовая роза 50 см (нежно-розовая, персиковая, Мисс Бомбастик)"
     aliases: ["мисс бомбастик", "кустовая 50 см", "персиковая кустовая"]
     retail_rub: 450
 
-  cotton_statice:
-    title: "Хлопок / Статица"
-    aliases: ["хлопок", "статица"]
-    retail_rub: 200
-
   chrysanthemum_spray:
-    title: "Хризантема кустовая"
-    aliases: ["кустовая хризантема", "кустовых хризантем", "хризантема алтай"]
-    retail_rub: 350
+    title: "Хризантема кустовая Алтай"
+    aliases: ["кустовая хризантема", "кустовых хризантем", "хризантема алтай", "алтай", "ромашковая хризантема", "ромашковых хризантем"]
+    retail_rub: 320
 
   chrysanthemum_single:
     title: "Хризантема одноголовая"
-    aliases: ["одноголовая хризантема", "одноголовых хризантем"]
-    retail_rub: 300
+    aliases: ["одноголовая хризантема", "одноголовых хризантем", "шаровидная хризантема"]
+    retail_rub: 350
 
   chrysanthemum_bigudi:
     title: "Хризантема Бигуди"
-    aliases: ["бигуди"]
-    retail_rub: 250
+    aliases: ["бигуди", "хризантема бигуди"]
+    in_stock: false
+    retail_rub: 0
+    out_of_stock_note: "Хризантемы Бигуди сейчас нет в наличии — предложи одноголовую хризантему (350 ₽/шт.) или пышную кустовую Алтай (320 ₽/ветка)."
 
-  spray_rose_bombastic:
-    title: "Кустовая роза Бомбастик / Джульетта (60 см)"
-    aliases: ["бомбастик", "bombastic", "джульетта"]
-    retail_rub: 600
-
-  spray_rose_peony:
-    title: "Кустовая пионовидная роза (60 см)"
-    aliases: ["пионовидная кустовая", "кустовая пионовидная", "пионовидных роз", "пионовидные розы", "groove"]
-    retail_rub: 550
+  eustoma:
+    title: "Эустома"
+    aliases: ["эустома", "эустомы", "эустом"]
+    retail_rub: 350
 
   hydrangea:
     title: "Гортензия крупная"
@@ -154,3 +176,8 @@ flowers:
     title: "Диантус (сортовая гвоздика)"
     aliases: ["диантус", "диантусов", "гвоздика", "гвоздики"]
     retail_rub: 150
+
+  cotton_statice:
+    title: "Хлопок / Статица"
+    aliases: ["хлопок", "хлопка", "статица", "статицы"]
+    retail_rub: 100

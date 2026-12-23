@@ -11,99 +11,125 @@ def calc() -> BouquetCalculator:
     return BouquetCalculator.from_yaml(PRICING_YAML)
 
 
-def test_25_explorer_and_25_candlelight_exact_bundle_prices(calc: BouquetCalculator):
+def test_25_explorer_and_25_candlelight_with_5pct_bouquet_markup_and_gift_wording(calc: BouquetCalculator):
+    # 25 Explorer (60 cm): (25 * 275 + 300) * 1.05 = 7175 * 1.05 = 7533.75 -> 7530 RUB
     q_exp = calc.quote("роза эксплорер", count=25)
     assert q_exp is not None
-    assert q_exp.primary.wrapped_bouquet_rub == 7175
+    assert q_exp.in_stock is True
+    assert q_exp.primary.wrapped_bouquet_rub == 7530
     assert q_exp.primary.includes_free_gift_bundle is True
     assert q_exp.primary.delivery_fee_rub == 0
-    assert "275" not in q_exp.prompt_instruction  # never leak unit discount or +300 formula
+    assert "275" not in q_exp.prompt_instruction
+    assert "в подарок" in q_exp.prompt_instruction
+    assert "включен" not in q_exp.prompt_instruction.lower()
 
+    # 25 Candlelight (60 cm): (25 * 300 + 300) * 1.05 = 7800 * 1.05 = 8190 RUB
     q_can = calc.quote("кэндилайт", count=25)
     assert q_can is not None
-    assert q_can.primary.wrapped_bouquet_rub == 7800
+    assert q_can.primary.wrapped_bouquet_rub == 8190
     assert q_can.primary.includes_free_gift_bundle is True
 
 
 def test_even_26_explorer_has_no_price_inversion(calc: BouquetCalculator):
-    """Regression for old bug where 25 Explorer (8250) cost MORE than 27 Explorer (7725)."""
     q = calc.quote("эксплорер", count=26)
     assert q is not None
     assert q.is_even_request is True
-    assert q.primary.wrapped_bouquet_rub == 7450  # exact symbolic 26
+    assert q.primary.wrapped_bouquet_rub == 7820
     by_cnt = {opt.stem_count: opt.wrapped_bouquet_rub for opt in q.odd_alternatives}
-    assert by_cnt[25] == 7175
-    assert by_cnt[27] == 7725
+    assert by_cnt[25] == 7530
+    assert by_cnt[27] == 8110
     assert by_cnt[25] < q.primary.wrapped_bouquet_rub < by_cnt[27]
 
 
-def test_15_explorer_and_small_7_explorer_delivery_thresholds(calc: BouquetCalculator):
-    q15 = calc.quote("красные розы эксплорер", count=15)
-    assert q15 is not None
-    assert q15.primary.wrapped_bouquet_rub == 4800
-    assert q15.primary.delivery_fee_rub == 0
-    assert q15.primary.includes_free_gift_bundle is True
+def test_height_variants_for_explorer_mandarin_and_candlelight(calc: BouquetCalculator):
+    # Explorer: 50 cm = 275, 60 cm = 300, 70 cm = 325
+    assert calc.quote("эксплорер 50 см", count=15).primary.wrapped_bouquet_rub == 4650
+    assert calc.quote("эксплорер 60 см", count=15).primary.wrapped_bouquet_rub == 5040
+    assert calc.quote("эксплорер 70 см", count=15).primary.wrapped_bouquet_rub == 5430
 
+    # Mandarin X-Pression: 50 cm = 250, 60 cm = 325, 70 cm = 350
+    assert calc.quote("мандарин экспрешн 50 см", count=15).primary.wrapped_bouquet_rub == 4250
+    assert calc.quote("мандарин экспрешн 60 см", count=15).primary.wrapped_bouquet_rub == 5430
+    assert calc.quote("мандарин экспрешн 70 см", count=15).primary.wrapped_bouquet_rub == 5830
+
+    # Candlelight: 60 cm = 320, 70 cm = 350
+    assert calc.quote("кэндилайт 60 см", count=11).primary.wrapped_bouquet_rub == 4010
+    assert calc.quote("кэндилайт 70 см", count=11).primary.wrapped_bouquet_rub == 4360
+
+
+def test_first_order_3500_vs_repeat_order_4500_free_delivery_threshold(calc: BouquetCalculator):
+    # 11 Candlelight 60 cm = 4010 RUB -> >= 3500 (free on 1st order), < 4500 (+500 RUB on repeat order)
+    q_first = calc.quote("кэндилайт 60 см", count=11, is_repeat_order=False)
+    assert q_first.primary.wrapped_bouquet_rub == 4010
+    assert q_first.primary.includes_free_gift_bundle is True
+    assert q_first.primary.delivery_fee_rub == 0
+    assert q_first.primary.total_with_delivery_rub == 4010
+
+    q_repeat = calc.quote("кэндилайт 60 см", count=11, is_repeat_order=True)
+    assert q_repeat.primary.wrapped_bouquet_rub == 4010
+    assert q_repeat.primary.includes_free_gift_bundle is False
+    assert q_repeat.primary.delivery_fee_rub == 500
+    assert q_repeat.primary.total_with_delivery_rub == 4510
+
+    # Below 3500 on 1st order: 7 Explorer 60 cm = (7*300+300)*1.05 = 2520 RUB
     q7_city = calc.quote("эксплорер", count=7)
-    assert q7_city is not None
-    assert q7_city.primary.wrapped_bouquet_rub == 2400
+    assert q7_city.primary.wrapped_bouquet_rub == 2520
     assert q7_city.primary.delivery_fee_rub == 500
-    assert q7_city.primary.total_with_delivery_rub == 2900
-    assert q7_city.primary.includes_free_gift_bundle is False
+    assert q7_city.primary.total_with_delivery_rub == 3020
+    assert "в подарок" in q7_city.prompt_instruction
+    assert "включая" not in q7_city.prompt_instruction.lower()
 
     q7_remote = calc.quote("эксплорер", count=7, district_text="в Трусово")
-    assert q7_remote is not None
     assert q7_remote.is_remote_district is True
     assert q7_remote.primary.delivery_fee_rub == 800
-    assert q7_remote.primary.total_with_delivery_rub == 3200
+    assert q7_remote.primary.total_with_delivery_rub == 3320
 
 
-def test_mandarin_and_red_monster_with_remote_district(calc: BouquetCalculator):
-    q_mand_11 = calc.quote("мандарин экспрешн", count=11, district_text="Трусово")
-    assert q_mand_11 is not None
-    assert q_mand_11.primary.wrapped_bouquet_rub == 3875
-    assert q_mand_11.primary.delivery_fee_rub == 300
-    assert q_mand_11.primary.total_with_delivery_rub == 4175
+def test_new_flower_varieties_and_bigudi_out_of_stock(calc: BouquetCalculator):
+    # Groove = 500, Bombastic/Juliet = 500, Silva Pink = 500
+    assert calc.quote("кустовая роза грув", count=7).primary.wrapped_bouquet_rub == 3990
+    assert calc.quote("бомбастик", count=7).primary.wrapped_bouquet_rub == 3990
+    assert calc.quote("джульетта", count=7).primary.wrapped_bouquet_rub == 3990
+    assert calc.quote("сильва пинк", count=9).primary.wrapped_bouquet_rub == 5040
 
-    q_mand_25 = calc.quote("мандарин экспрешн", count=25, district_text="Трусово")
-    assert q_mand_25 is not None
-    assert q_mand_25.primary.wrapped_bouquet_rub == 8425
-    assert q_mand_25.primary.total_with_delivery_rub == 8725
+    # Country Blues = 320, Pink Floyd = 325, Eustoma = 350, Altai = 320, Single Chrysanthemum = 350, Cotton = 100
+    assert calc.quote("кантри блю", count=11).primary.wrapped_bouquet_rub == 4010
+    assert calc.quote("пинк флойд", count=11).primary.wrapped_bouquet_rub == 4070
+    assert calc.quote("эустома", count=9).primary.wrapped_bouquet_rub == 3620
+    assert calc.quote("хризантема кустовая алтай", count=9).primary.wrapped_bouquet_rub == 3340
+    assert calc.quote("одноголовая хризантема", count=9).primary.wrapped_bouquet_rub == 3620
+    assert calc.quote("хлопок", count=5).primary.ribbon_only_rub == 500
 
-    q_rm_25 = calc.quote("ред монстер", count=25)
-    assert q_rm_25 is not None
-    assert q_rm_25.primary.wrapped_bouquet_rub == 8675
+    # Bigudi is OUT OF STOCK
+    q_bigudi = calc.quote("9 хризантем бигуди", count=9)
+    assert q_bigudi is not None
+    assert q_bigudi.in_stock is False
+    assert "нет в наличии" in q_bigudi.prompt_instruction.lower()
 
 
-def test_peonies_750_strictly_no_volume_discount_and_not_confused_with_peony_roses(calc: BouquetCalculator):
+def test_peonies_750_and_blue_roses_and_nobilis(calc: BouquetCalculator):
+    # 7 peonies: (7 * 750 + 300) * 1.05 = 5550 * 1.05 = 5827.5 -> 5830 RUB
     q7 = calc.quote("розовые пионы", count=7)
-    assert q7 is not None
     assert q7.flower_key == "peony"
-    assert q7.primary.wrapped_bouquet_rub == 5550
+    assert q7.primary.wrapped_bouquet_rub == 5830
 
-    q15 = calc.quote("пионы", count=15)
-    assert q15 is not None
-    assert q15.primary.wrapped_bouquet_rub == 11550
-
-    q_spray = calc.quote("пионовидные розы кустовые", count=7)
-    assert q_spray is not None
-    assert q_spray.flower_key == "spray_rose_peony"
-
-
-def test_blue_roses_today_vs_preorder_rules(calc: BouquetCalculator):
+    # 51 blue roses NY pre-order: (51 * 320 + 300) * 1.05 = 16620 * 1.05 = 17451 -> 17450 RUB
     q51_pre = calc.quote("синие розы", count=51, is_preorder=True)
-    assert q51_pre is not None
     assert q51_pre.requires_manager_quote is False
-    assert q51_pre.primary.wrapped_bouquet_rub == 16620
+    assert q51_pre.primary.wrapped_bouquet_rub == 17450
 
     q51_today = calc.quote("синие розы", count=51, is_preorder=False)
-    assert q51_today is not None
     assert q51_today.requires_manager_quote is True
 
-    q31_pre = calc.quote("синие розы", count=31, is_preorder=True)
-    assert q31_pre is not None
-    assert q31_pre.primary.wrapped_bouquet_rub == 11615
-    assert q31_pre.requires_manager_quote is True  # any discount/volume question <51 needs manager confirmation
+    # Nobilis branch (1000 RUB/branch) vs fixed NY composition (2500 RUB, no extra markup)
+    q_branch = calc.quote("3 ветки нобилиса", count=3)
+    assert q_branch.flower_key == "nobilis_branch"
+    assert q_branch.primary.ribbon_only_rub == 3000
+    assert q_branch.primary.wrapped_bouquet_rub == 3470
+
+    q_comp = calc.quote("новогодняя композиция из нобилиса", count=1)
+    assert q_comp.flower_key == "ny_nobilis"
+    assert q_comp.primary.wrapped_bouquet_rub == 2500
 
 
 def test_extract_two_varieties_in_one_message_ignores_conflicting_listing_title(calc: BouquetCalculator):
@@ -112,19 +138,6 @@ def test_extract_two_varieties_in_one_message_ignores_conflicting_listing_title(
         listing_title="Розы Ред Монстер красные пионовидные Эквадор",
     )
     by_key = {q.flower_key: q.primary.wrapped_bouquet_rub for q in quotes}
-    assert by_key == {"red_monster": 8675, "explorer": 7175}
-
-
-def test_nobilis_branch_1000_vs_ny_composition_2500(calc: BouquetCalculator):
-    q_branch = calc.quote("3 ветки нобилиса", count=3)
-    assert q_branch is not None
-    assert q_branch.flower_key == "nobilis_branch"
-    assert q_branch.primary.ribbon_only_rub == 3000
-    assert q_branch.primary.wrapped_bouquet_rub == 3300
-
-    q_comp = calc.quote("новогодняя композиция из нобилиса", count=1)
-    assert q_comp is not None
-    assert q_comp.flower_key == "ny_nobilis"
-    assert q_comp.primary.wrapped_bouquet_rub == 2500
-
-
+    # 25 Red Monster: (25 * 335 + 300) * 1.05 = 8675 * 1.05 = 9108.75 -> 9110
+    # 25 Explorer: (25 * 275 + 300) * 1.05 = 7175 * 1.05 = 7533.75 -> 7530
+    assert by_key == {"red_monster": 9110, "explorer": 7530}

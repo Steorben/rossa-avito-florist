@@ -25,3 +25,6 @@ venv/
 dist/
 build/
 *.egg-info/
+
+# Heavy binary bouquet photos live only on the server (catalog JSON/MD are committed)
+bouquet_photos/

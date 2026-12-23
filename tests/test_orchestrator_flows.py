@@ -18,6 +18,7 @@ class FakeAvitoPort:
     def __init__(self, fail_with_402: bool = False) -> None:
         self.fail_with_402 = fail_with_402
         self.sent_messages: list[tuple[str, str]] = []
+        self.sent_images: list[tuple[str, str]] = []
         self._seq = 100
 
     def send_text(self, chat_id: str, text: str) -> str:
@@ -27,6 +28,11 @@ class FakeAvitoPort:
         msg_id = f"bot_msg_{self._seq}"
         self.sent_messages.append((chat_id, text))
         return msg_id
+
+    def send_image(self, chat_id: str, image_path) -> str:
+        self._seq += 1
+        self.sent_images.append((chat_id, str(image_path)))
+        return f"bot_img_{self._seq}"
 
 
 class FakeCrmPort:
@@ -180,3 +186,88 @@ def test_sanitizer_strips_internal_flags_and_blocks_external_messengers():
     assert "telegram" not in safe.lower()
     assert "@rossa_bot" not in safe
     assert "t.me" not in safe
+
+
+def test_sanitizer_rewrites_included_in_price_to_gift_and_removes_robotic_surprise_cliches():
+    robotic = (
+        "Это отличный вариант для сюрприза! Мы деликатно свяжемся с получателем и всё уточним. "
+        "Букет выйдет 5 040 ₽, в эту стоимость уже включена упаковка и доставка по городу."
+    )
+    live = sanitize_outgoing_reply(robotic, already_greeted=True, allow_sbp_phone=False)
+    assert "отличный вариант для сюрприза" not in live.lower()
+    assert "деликатно" not in live.lower()
+    assert "включен" not in live.lower()
+    assert "в подарок" in live.lower()
+
+
+def test_catalog_matches_in_stock_bouquets_and_attaches_server_photo(tmp_path: Path):
+    import json
+    from rossa_florist.catalog import BouquetCatalog
+
+    photos_dir = tmp_path / "bouquet_photos"
+    photos_dir.mkdir()
+    img_ok = photos_dir / "001_Пионы_7шт_5830руб.jpg"
+    img_ok.write_bytes(b"\xff\xd8\xff\xe0fakejpeg")
+    img_bigudi = photos_dir / "002_Бигуди_9шт_НЕТ_В_НАЛИЧИИ.jpg"
+    img_bigudi.write_bytes(b"\xff\xd8\xff\xe0fakejpeg")
+
+    cat_json = tmp_path / "bouquets_catalog.json"
+    cat_json.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "bq_001",
+                    "filename": img_ok.name,
+                    "title": "Пионовый комплимент (7 шт.)",
+                    "composition": "Пионы розовые — 7 шт., эвкалипт",
+                    "price_rub": 5830,
+                    "in_stock": True,
+                },
+                {
+                    "id": "bq_002",
+                    "filename": img_bigudi.name,
+                    "title": "Букет из хризантем Бигуди (9 шт.)",
+                    "composition": "Хризантема Бигуди — 9 шт.",
+                    "price_rub": 3000,
+                    "in_stock": False,
+                },
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    catalog = BouquetCatalog.from_json(cat_json, photos_dir)
+    matches = catalog.match("покажите примеры букетов из пионов", target_budget_rub=5800)
+    assert [m.id for m in matches] == ["bq_001"]
+    assert catalog.get("bq_002") is None  # out-of-stock Bigudi never returned
+
+    store = SessionStore(tmp_path / "sessions.db")
+    calc = BouquetCalculator.from_yaml(PRICING_YAML)
+    avito = FakeAvitoPort()
+    crm = FakeCrmPort()
+    brain = StubBrain(
+        AgentDecision(
+            action="reply",
+            reply_text="Здравствуйте! Можем собрать вот такой букет из 7 розовых пионов за 5 830 ₽, упаковка и доставка по городу будут вам в подарок)",
+            attach_photo_ids=["bq_001"],
+        )
+    )
+    orch = FloristOrchestrator(
+        store=store,
+        calculator=calc,
+        brain=brain,
+        avito=avito,
+        crm=crm,
+        catalog=catalog,
+        shop_user_id=SHOP_UID,
+    )
+    raw_msgs = [{"id": "m1", "author_id": 321, "type": "text", "created": 1_766_390_000, "content": {"text": "Покажите фото букетов с пионами"}}]
+    res = orch.process_chat(chat_id="u2i-cat", customer_name="Анна", listing=ListingContext(title="Пионы по 750"), raw_messages=raw_msgs, now_ts=1_766_390_005)
+
+    assert res.status == "replied"
+    assert res.sent_photo_ids == ["bq_001"]
+    assert len(avito.sent_images) == 1
+    assert avito.sent_images[0][1].endswith("001_Пионы_7шт_5830руб.jpg")
+
+
