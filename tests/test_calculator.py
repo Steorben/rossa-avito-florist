@@ -231,6 +231,31 @@ def test_peony_no_discount_below_25_and_10pct_from_25(calc: BouquetCalculator):
     assert "10%" in q25.prompt_instruction
 
 
+def test_extract_budget_rub_parses_common_formats_and_ignores_stem_counts(calc: BouquetCalculator):
+    assert calc.extract_budget_rub("До 5000 руб, на завтра к вечеру") == 5000
+    assert calc.extract_budget_rub("бюджет 3 500 ₽") == 3500
+    assert calc.extract_budget_rub("в районе 5к") == 5000
+    assert calc.extract_budget_rub("на 6,5 тыс") == 6500
+    assert calc.extract_budget_rub("Сколько 51 роза Эксплорер?") is None
+    assert calc.extract_budget_rub("25 роз 70 см на 24 января") is None
+
+
+def test_budget_5000_upsell_offers_in_budget_and_discounted_6000_7500_bigger_volume(calc: BouquetCalculator):
+    instr = calc.build_budget_upsell_instruction(5000, flower_query="роза эксплорер")
+    assert instr != ""
+    # In-budget Explorer 60 cm: 15 stems = 5040 RUB (or 13 = 4410); upsell: 25 stems with 10% off = 7370 RUB (within 6000..7500!)
+    assert "15" in instr
+    assert "25" in instr
+    assert "7370" in instr
+    assert "10%" in instr
+    assert "пышнее" in instr.lower() or "больш" in instr.lower()
+
+    # Peony under 25 stays without 10% discount even in upsell
+    instr_p = calc.build_budget_upsell_instruction(5000, flower_query="пионы")
+    assert "10%" not in instr_p
+
+
+
 def test_25_red_monster_and_51_blue_roses_offer_10pct_discount_rule(calc: BouquetCalculator):
     q_rm = calc.quote("ред монстер", count=25)
     assert q_rm is not None

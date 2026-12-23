@@ -262,6 +262,7 @@ class FloristBrain:
         quotes: list[PriceQuote],
         catalog_matches: list[BouquetCatalogItem] | None,
         allow_photo_attach: bool,
+        budget_upsell_note: str = "",
         already_greeted: bool,
         doubt_flag: bool,
         now_str: str,
@@ -285,6 +286,7 @@ class FloristBrain:
             if quotes
             else ""
         )
+        upsell_block = f"\n{budget_upsell_note}\n" if budget_upsell_note else ""
         catalog_block = ""
         if catalog_matches:
             lines = [
@@ -348,6 +350,7 @@ class FloristBrain:
             "- Хризантема одноголовая: 350 ₽ | Хризантема кустовая Алтай: 320 ₽ | Эустома: 350 ₽ | Гипсофила: 250 ₽ | Диантус: 150 ₽ | Хлопок и статица: 100 ₽\n"
             "- БЕСПЛАТНАЯ ДОСТАВКА В ПОДАРОК ПО ГОРОДУ: на 1-й заказ от **3 500 ₽** (на повторные заказы — от **4 500 ₽**). Ниже порога — 500 ₽ по городу (+300 ₽ Трусово, Бабаевского, Солянка, 30-ка, за 1-ю Котельную).\n"
             "- СКИДКА НА БОЛЬШИЕ БУКЕТЫ (25+ И 51+): кроме фиксированных новогодних композиций и пионов до 24 шт., **смело предлагай скидку 10%** сразу (включая 25+ пионов!), называя и обычную сумму, и сумму со скидкой 10% строго по цифрам калькулятора. Если клиент просит **скидку больше 10%** — НЕ обещай её сам, поставь action='escalate_after_reply' и скажи, что 10% можно сразу, а больше уточним у руководства.\n"
+            "- АПСЕЛЛ НА БОЛЬШИЙ ОБЪЁМ: когда клиент называет бюджет (например 5 000 ₽), предложи вариант **в бюджет** и сразу **второй вариант на 20–50% выше (например 6 000–7 500 ₽) с акцентом на объём** — посчитаем большее количество со скидкой 10%, за небольшую доплату букет будет заметно пышнее и эффектнее.\n"
             "- КОНТЕКСТ ДИАЛОГА: всегда держи цветок из последних сообщений переписки (даже если шапка объявления про другой цветок!). Если обсуждали розы и клиент написал просто «51» — считай **51 розу**, а НЕ 51 пион! Не подменяй запрошенное количество (51, 35, 101) на 25.\n\n"
             "ПАМЯТЬ СДЕЛКИ И ЭСКАЛАЦИЯ:\n"
             f"- {listing_note}\n"
@@ -357,6 +360,7 @@ class FloristBrain:
             "- ЧЕСТНАЯ ЭСКАЛАЦИЯ: если просят живое фото с витрины прямо сейчас, спрашивают конкретное фото №2/№3 из объявления, жалуются или просят нестандартную скидку — action='escalate_after_reply', коротко ответь («Сейчас уточню у флориста у витрины и сразу отпишусь)») и укажи escalation_reason."
             f"{doubt_rule}"
             f"{quotes_block}"
+            f"{upsell_block}"
             f"{catalog_block}\n"
         )
 
@@ -372,6 +376,7 @@ class FloristBrain:
         already_greeted: bool,
         catalog_matches: list[BouquetCatalogItem] | None = None,
         allow_photo_attach: bool = False,
+        budget_upsell_note: str = "",
         now_str: str = "14:00",
         is_open_now: bool = True,
     ) -> AgentDecision:
@@ -390,6 +395,7 @@ class FloristBrain:
             quotes=quotes,
             catalog_matches=catalog_matches,
             allow_photo_attach=allow_photo_attach,
+            budget_upsell_note=budget_upsell_note,
             already_greeted=already_greeted,
             doubt_flag=doubt_flag,
             now_str=now_str,

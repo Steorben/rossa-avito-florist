@@ -147,6 +147,11 @@ class FloristOrchestrator:
 
         hist_messages = [m.text for m in history[:-1] if m.text]
         hist_blob = " ".join(hist_messages[-8:])
+        detected_budget = self._calc.extract_budget_rub(latest_text)
+        if detected_budget and deal.target_budget_rub != detected_budget:
+            deal.target_budget_rub = detected_budget
+            self._store.save_deal_state(chat_id, deal)
+
         quotes = self._calc.extract_quotes_from_text(
             latest_text,
             listing_title=listing.title,
@@ -155,6 +160,16 @@ class FloristOrchestrator:
             active_flower_hint=deal.bouquet_summary,
             history_messages=hist_messages[-12:],
         )
+
+        # When buyer gives a budget without locking an exact stem count, compute in-budget + discounted bigger-volume upsell
+        budget_upsell_note = ""
+        if deal.target_budget_rub and not quotes:
+            flower_ctx = f"{latest_text} {deal.bouquet_summary} {hist_blob} {listing.title}"
+            budget_upsell_note = self._calc.build_budget_upsell_instruction(
+                deal.target_budget_rub,
+                flower_query=flower_ctx,
+                is_repeat_order=deal.is_repeat_customer,
+            )
 
         # Keep catalog search aligned with the flower discussed in recent turns (not an unrelated listing title)
         cat_query = latest_text
@@ -188,6 +203,7 @@ class FloristOrchestrator:
             already_greeted=already_greeted,
             catalog_matches=catalog_matches,
             allow_photo_attach=allow_photo_attach,
+            budget_upsell_note=budget_upsell_note,
             now_str=now_str,
             is_open_now=is_open,
         )

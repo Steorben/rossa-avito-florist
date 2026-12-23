@@ -8,6 +8,14 @@ import yaml
 from rossa_florist.domain import PriceOption, PriceQuote
 
 HEIGHT_CM_RE = re.compile(r"\b(50|60|70)\s*(?:см|cm)\b", re.I)
+BUDGET_RE = re.compile(
+    r"(?:бюджет\w*|до|на|в\s+районе|около|до\s+суммы|рассчитыва\w+\s+на|уложиться\s+в)\s*"
+    r"(\d{1,2}(?:[.,]\d)?)\s*(?:к\b|k\b|тыс\.?(?:\s*руб\w*)?)|"
+    r"(?:бюджет\w*|до|на|в\s+районе|около|рассчитыва\w+\s+на|уложиться\s+в)\s*"
+    r"(\d{1,3}(?:[\s\u00a0]\d{3})+|\d{4,6})(?:\s*(?:₽|руб\w*|р\.?(?!\w)))?|"
+    r"(?<!\d)(\d{1,3}(?:[\s\u00a0]\d{3})+|\d{4,6})\s*(?:₽|руб\w*|р\.?(?!\w))",
+    re.I,
+)
 
 
 def round_half_up_10(value: float) -> int:
@@ -363,6 +371,85 @@ class BouquetCalculator:
         if note:
             parts.append(note)
         return " ".join(parts)
+
+    def extract_budget_rub(self, text: str) -> int | None:
+        m = BUDGET_RE.search(text or "")
+        if not m:
+            return None
+        if m.group(1):
+            val = int(round(float(m.group(1).replace(",", ".")) * 1000))
+        else:
+            raw = (m.group(2) or m.group(3) or "").replace(" ", "").replace("\u00a0", "")
+            val = int(raw) if raw.isdigit() else 0
+        return val if 1000 <= val <= 150000 else None
+
+    def build_budget_upsell_instruction(
+        self,
+        budget_rub: int,
+        flower_query: str = "",
+        *,
+        is_repeat_order: bool = False,
+    ) -> str:
+        """Build exact in-budget + discounted bigger-volume (1.2x..1.5x budget) upsell options."""
+        if budget_rub < 1000:
+            return ""
+        key = self.match_flower_key(flower_query) or "explorer"
+        spec = self._flowers.get(key)
+        if not spec or spec.get("in_stock", True) is False or "fixed_item_rub" in spec:
+            return ""
+        height_cm = self._resolve_height_cm(spec, flower_query)
+        label = f"{spec['title']}{f' ({height_cm} см)' if height_cm else ''}"
+
+        # Pick largest odd stem count fitting budget (+4% tolerance so 5040 fits "5000")
+        fit_opt: PriceOption | None = None
+        for n in range(3, 152, 2):
+            opt = self._build_option(key, spec, n, is_remote=False, is_preorder=False, is_repeat_order=is_repeat_order, height_cm=height_cm)
+            if opt.wrapped_bouquet_rub <= int(budget_rub * 1.04):
+                fit_opt = opt
+            elif fit_opt is not None:
+                break
+        if fit_opt is None:
+            return ""
+
+        # Pick biggest odd stem count whose price (with up to 10% bigger-volume discount when allowed) lands in [1.2x, 1.55x] budget
+        lo_target = int(budget_rub * 1.20)
+        hi_target = int(budget_rub * 1.55)
+        best_up: tuple[int, int, bool] | None = None  # (stem_count, final_price, has_10pct_disc)
+        pack_fee = int(self._delivery.get("packaging_fee_rub", 300))
+        markup_on = bool(spec.get("apply_bouquet_markup", True))
+        allow_peony_from = int(spec.get("allow_big_bouquet_discount_from_qty", 999999))
+
+        for n in range(fit_opt.stem_count + 2, 152, 2):
+            opt = self._build_option(key, spec, n, is_remote=False, is_preorder=False, is_repeat_order=is_repeat_order, height_cm=height_cm)
+            can_disc = (bool(spec.get("allow_volume_discount", True)) or n >= allow_peony_from) and self._max_auto_disc_pct > 0
+            if can_disc:
+                retail_u = (
+                    int(spec["preorder_retail_rub"])
+                    if key == "blue_rose"
+                    else ({int(k): int(v) for k, v in spec.get("heights_rub", {}).items()}.get(height_cm, int(spec.get("retail_rub", 0))) if height_cm else int(spec.get("retail_rub", 0)))
+                )
+                retail_w = self.apply_bouquet_markup(n * retail_u + pack_fee, enabled=markup_on)
+                disc_p = min(round_half_up_10(retail_w * (1.0 - self._max_auto_disc_pct / 100.0)), opt.wrapped_bouquet_rub)
+                eff_p = disc_p
+            else:
+                eff_p = opt.wrapped_bouquet_rub
+            if lo_target <= eff_p <= hi_target:
+                best_up = (n, eff_p, can_disc)
+
+        if best_up is None:
+            return f"Вариант строго под бюджет {budget_rub} ₽ по «{label}»: {fit_opt.stem_count} шт. — {fit_opt.wrapped_bouquet_rub} ₽."
+
+        up_n, up_p, has_disc = best_up
+        extra_stems = up_n - fit_opt.stem_count
+        extra_rub = up_p - fit_opt.wrapped_bouquet_rub
+        disc_tail = " (посчитаем со скидкой 10% за больший объём)" if has_disc else ""
+        return (
+            f"АПСЕЛЛ ПОД БЮДЖЕТ {budget_rub} ₽ (ОБЯЗАТЕЛЬНО ПРЕДЛОЖИ ОБА ВАРИАНТА): "
+            f"1) В бюджет: {fit_opt.stem_count} шт. «{label}» — {fit_opt.wrapped_bouquet_rub} ₽; "
+            f"2) Больше и пышнее: {up_n} шт. — {up_p} ₽{disc_tail} — "
+            f"всего за +{extra_rub} ₽ клиент получит на {extra_stems} шт. больше, букет будет заметно объёмнее и эффектнее! "
+            f"Упаковка, средство для ухода (и доставка от порога) будут вам в подарок."
+        )
 
     def _resolve_context_flower_key(
         self,
