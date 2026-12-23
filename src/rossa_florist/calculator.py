@@ -216,11 +216,14 @@ class BouquetCalculator:
             height_cm=height_cm,
         )
 
-        # Up to 10% discount may be offered confidently on big bouquets (25+ / 51+), except fixed items & peonies
+        # Up to 10% discount may be offered confidently on big bouquets (25+ / 51+), incl. peonies from 25+
+        big_disc_allowed = bool(spec.get("allow_volume_discount", True)) or count >= int(
+            spec.get("allow_big_bouquet_discount_from_qty", 999999)
+        )
         discounted_10pct_rub: int | None = None
         if (
             not is_fixed
-            and spec.get("allow_volume_discount", True)
+            and big_disc_allowed
             and count >= self._big_disc_min_qty
             and self._max_auto_disc_pct > 0
         ):

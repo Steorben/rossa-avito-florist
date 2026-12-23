@@ -216,13 +216,19 @@ def test_followup_height_change_keeps_active_flower_and_history_overrides_listin
     assert "10%" in quotes[0].prompt_instruction
 
 
-def test_peony_25_does_not_auto_apply_10pct_discount(calc: BouquetCalculator):
-    q = calc.quote("пионы", count=25)
-    assert q is not None
-    assert q.flower_key == "peony"
-    assert q.primary.wrapped_bouquet_rub == 20000  # (25 * 750 + 300) * 1.05 = 20002.5 -> 20000
-    assert "без скидок" in q.prompt_instruction.lower()
-    assert "10%" not in q.prompt_instruction
+def test_peony_no_discount_below_25_and_10pct_from_25(calc: BouquetCalculator):
+    q15 = calc.quote("пионы", count=15)
+    assert q15 is not None
+    assert q15.discounted_10pct_rub is None
+    assert "без скидок" in q15.prompt_instruction.lower()
+
+    q25 = calc.quote("пионы", count=25)
+    assert q25 is not None
+    assert q25.flower_key == "peony"
+    assert q25.primary.wrapped_bouquet_rub == 20000  # (25 * 750 + 300) * 1.05 = 20002.5 -> 20000
+    assert q25.discounted_10pct_rub == 18000  # 20000 * 0.90
+    assert "18000" in q25.prompt_instruction or "18 000" in q25.prompt_instruction
+    assert "10%" in q25.prompt_instruction
 
 
 def test_25_red_monster_and_51_blue_roses_offer_10pct_discount_rule(calc: BouquetCalculator):
