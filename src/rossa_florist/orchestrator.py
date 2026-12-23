@@ -236,6 +236,16 @@ class FloristOrchestrator:
             already_greeted=already_greeted,
             allow_sbp_phone=allow_sbp,
         )
+        # Deterministically mention the 6 500 RUB gift bonus whenever a quote/upsell qualifies and the LLM skipped it
+        has_secateurs_tier = (
+            decision.action == "reply"
+            and (
+                any((q.discounted_10pct_rub or q.primary.wrapped_bouquet_rub) >= 6500 for q in quotes)
+                or ("секатор" in budget_upsell_note.lower())
+            )
+        )
+        if has_secateurs_tier and "секатор" not in clean_reply.lower():
+            clean_reply = clean_reply.rstrip(" .)") + " — а ещё положим секатор и доп. средство для ухода в подарок)"
 
         if self._dry_run:
             return ProcessResult(

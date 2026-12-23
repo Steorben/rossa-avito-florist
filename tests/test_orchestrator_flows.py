@@ -435,6 +435,21 @@ def test_first_touch_prompt_requires_budget_and_date_only_when_missing():
     assert "паттерн первого касания" not in p_dated.lower()
 
 
+def test_orchestrator_guarantees_secateurs_bonus_on_6500_quote(tmp_path: Path):
+    store = SessionStore(tmp_path / "sessions.db")
+    calc = BouquetCalculator.from_yaml(PRICING_YAML)
+    avito = FakeAvitoPort()
+    crm = FakeCrmPort()
+    brain = StubBrain(AgentDecision(action="reply", reply_text="25 роз Эксплорер — 7 370 ₽ со скидкой 10%."))
+    orch = FloristOrchestrator(store=store, calculator=calc, brain=brain, avito=avito, crm=crm, shop_user_id=SHOP_UID)
+
+    raw = [{"id": "m1", "author_id": 111, "type": "text", "created": 1_766_402_000, "content": {"text": "Сколько 25 роз Эксплорер?"}}]
+    res = orch.process_chat(chat_id="u2i-sec", customer_name="Оля", listing=ListingContext(title="Эксплорер"), raw_messages=raw, now_ts=1_766_402_005)
+    assert "секатор" in res.reply_text.lower()
+    assert "доп" in res.reply_text.lower()
+
+
+
 
 
 
