@@ -83,7 +83,7 @@ class BouquetCatalog:
                 continue
             hay = f"{item.title} {item.composition}".lower()
             # Never confuse real peonies with peony-shaped spray roses
-            if "пион" in wanted_tokens and "пионовид" not in low_q and "пионовид" in hay and " пион" not in f" {hay}":
+            if "пион" in wanted_tokens and "пионовид" not in low_q and not re.search(r"\bпион(?!овид)", hay):
                 continue
 
             score = 0.0
