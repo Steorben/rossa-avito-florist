@@ -258,7 +258,11 @@ class FloristOrchestrator:
                 deal.sent_photo_ids = list(dict.fromkeys([*deal.sent_photo_ids, *sent_photos]))
                 self._store.save_deal_state(chat_id, deal)
 
-        if decision.order_ready_summary:
+        has_confirmed_logistics = bool(
+            deal.delivery_date_text
+            and (deal.delivery_address or deal.recipient_phone or deal.delivery_mode == "pickup")
+        )
+        if decision.order_ready_summary and has_confirmed_logistics:
             self._crm.send_order_card(
                 chat_id=chat_id,
                 customer_name=customer_name,

@@ -81,7 +81,8 @@ class BouquetCatalog:
         for item in self._items.values():
             if not item.in_stock or item.id in excluded:
                 continue
-            hay = f"{item.title} {item.composition}".lower()
+            title_low = item.title.lower()
+            hay = f"{title_low} {item.composition.lower()}"
             # Never confuse real peonies with peony-shaped spray roses
             if "пион" in wanted_tokens and "пионовид" not in low_q and not re.search(r"\bпион(?!овид)", hay):
                 continue
@@ -90,6 +91,15 @@ class BouquetCatalog:
             for tok in wanted_tokens:
                 if tok in hay:
                     score += 25.0
+                if tok in title_low:
+                    score += 20.0
+
+            # When buyer asks for out-of-stock Bigudi, prefer clean single/spray chrysanthemum bouquets over mixed cotton sets
+            if "бигуд" in low_q and "хризантем" in hay:
+                if "одноголов" in hay or "кустов" in hay:
+                    score += 18.0
+                if any(m in hay for m in ("хлоп", "гортенз", "кэндил", "роза ")):
+                    score -= 22.0
 
             if target_budget_rub and target_budget_rub > 0:
                 diff_ratio = abs(item.price_rub - target_budget_rub) / float(target_budget_rub)

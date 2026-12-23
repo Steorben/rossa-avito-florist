@@ -300,4 +300,61 @@ def test_transient_llm_outage_uses_short_pause_not_12h_human_lock(tmp_path: Path
     assert store.is_paused_for_human("u2i-429", now_ts=t0 + 360) is False
 
 
+def test_premature_order_card_suppressed_until_delivery_details_ready(tmp_path: Path):
+    """Regression: LLM must not trigger Telegram order card when customer only asked a price or hasn't sent phone/address."""
+    store = SessionStore(tmp_path / "sessions.db")
+    calc = BouquetCalculator.from_yaml(PRICING_YAML)
+    avito = FakeAvitoPort()
+    crm = FakeCrmPort()
+    brain = StubBrain(
+        AgentDecision(
+            action="reply",
+            reply_text="15 роз Эксплорер — 5 040 ₽ с учетом сборки, упаковка и доставка в подарок.",
+            order_ready_summary="15 роз Эксплорер 60 см",
+            updated_deal=DealState(bouquet_summary="15 роз Эксплорер 60 см", agreed_price_rub=5040),
+        )
+    )
+    orch = FloristOrchestrator(store=store, calculator=calc, brain=brain, avito=avito, crm=crm, shop_user_id=SHOP_UID)
+    raw = [{"id": "m1", "author_id": 777, "type": "text", "created": 1_766_400_000, "content": {"text": "Сколько 15 Эксплорер?"}}]
+    res = orch.process_chat(chat_id="u2i-ord", customer_name="Максим", listing=ListingContext(title="Эксплорер"), raw_messages=raw, now_ts=1_766_400_005)
+    assert res.status == "replied"
+    assert crm.orders == []
+    assert "с учетом сборки" not in res.reply_text.lower()
+
+
+def test_bigudi_photo_request_prefers_chrysanthemum_bouquet_over_cotton_mix(tmp_path: Path):
+    import json
+    from rossa_florist.catalog import BouquetCatalog
+
+    cat_json = tmp_path / "cat.json"
+    cat_json.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "bq_mix",
+                    "filename": "mix.jpg",
+                    "title": "Букет «Сливочный десерт» с хлопком",
+                    "composition": "3 розы Кэндилайт, 2 белые хризантемы, хлопок",
+                    "price_rub": 2060,
+                    "in_stock": True,
+                },
+                {
+                    "id": "bq_chrys",
+                    "filename": "chrys.jpg",
+                    "title": "Микс из одноголовых хризантем",
+                    "composition": "11 одноголовых хризантем (белые, розовые)",
+                    "price_rub": 4360,
+                    "in_stock": True,
+                },
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    cat = BouquetCatalog.from_json(cat_json, tmp_path)
+    matches = cat.match("Есть 9 хризантем Бигуди? Покажите фото если есть", limit=2)
+    assert matches[0].id == "bq_chrys"
+
+
+
 
