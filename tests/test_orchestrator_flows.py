@@ -399,6 +399,43 @@ def test_orchestrator_passes_conversation_history_newest_first_to_avoid_peony_ov
     assert quotes[0].requested_count == 51
 
 
+def test_first_touch_prompt_requires_budget_and_date_only_when_missing():
+    from rossa_florist.florist_llm import FloristBrain
+
+    brain = FloristBrain(api_keys=["dummy"])
+    p_empty = brain.build_system_prompt(
+        customer_name="Иван",
+        listing=ListingContext(title="Букеты"),
+        deal=DealState(),
+        history=[],
+        quotes=[],
+        catalog_matches=None,
+        allow_photo_attach=False,
+        already_greeted=False,
+        doubt_flag=False,
+        now_str="23.12.2026 14:00",
+        is_open_now=True,
+    )
+    assert "бюджет" in p_empty.lower()
+    assert "на когда" in p_empty.lower()
+
+    p_dated = brain.build_system_prompt(
+        customer_name="Иван",
+        listing=ListingContext(title="Букеты"),
+        deal=DealState(delivery_date_text="24 января", agreed_price_rub=3990),
+        history=[],
+        quotes=[],
+        catalog_matches=None,
+        allow_photo_attach=False,
+        already_greeted=True,
+        doubt_flag=False,
+        now_str="23.12.2026 14:00",
+        is_open_now=True,
+    )
+    assert "паттерн первого касания" not in p_dated.lower()
+
+
+
 
 
 
