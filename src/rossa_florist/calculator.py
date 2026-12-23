@@ -448,7 +448,7 @@ class BouquetCalculator:
             f"1) В бюджет: {fit_opt.stem_count} шт. «{label}» — {fit_opt.wrapped_bouquet_rub} ₽; "
             f"2) Больше и пышнее: {up_n} шт. — {up_p} ₽{disc_tail} — "
             f"всего за +{extra_rub} ₽ клиент получит на {extra_stems} шт. больше, букет будет заметно объёмнее и эффектнее! "
-            f"Упаковка, средство для ухода (и доставка от порога) будут вам в подарок."
+            f"Упаковка, средство для ухода и доставка по городу будут вам в подарок."
         )
 
     def _resolve_context_flower_key(
