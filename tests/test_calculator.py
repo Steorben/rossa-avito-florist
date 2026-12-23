@@ -255,6 +255,22 @@ def test_budget_5000_upsell_offers_in_budget_and_discounted_6000_7500_bigger_vol
     assert "10%" not in instr_p
 
 
+def test_secateurs_and_extra_care_gift_bonus_from_6500_rub(calc: BouquetCalculator):
+    q_below = calc.quote("эксплорер 60 см", count=15)  # 5040 RUB
+    assert q_below is not None
+    assert "секатор" not in q_below.prompt_instruction.lower()
+
+    q_above = calc.quote("эксплорер 60 см", count=25)  # 7530 RUB
+    assert q_above is not None
+    assert "секатор" in q_above.prompt_instruction.lower()
+    assert "доп" in q_above.prompt_instruction.lower()
+
+    upsell = calc.build_budget_upsell_instruction(5000, flower_query="роза эксплорер")
+    assert "секатор" in upsell.lower()
+    assert "доп" in upsell.lower()
+
+
+
 
 def test_25_red_monster_and_51_blue_roses_offer_10pct_discount_rule(calc: BouquetCalculator):
     q_rm = calc.quote("ред монстер", count=25)

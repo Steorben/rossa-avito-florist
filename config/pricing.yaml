@@ -17,6 +17,7 @@ delivery:
   free_threshold_rub: 3500
   free_first_order_threshold_rub: 3500
   free_repeat_order_threshold_rub: 4500
+  secateurs_gift_threshold_rub: 6500
   city_fee_below_threshold_rub: 500
   packaging_fee_rub: 300
   hidden_bundle_fee_from_threshold_rub: 300

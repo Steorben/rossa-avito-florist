@@ -305,6 +305,19 @@ class BouquetCalculator:
             prompt_instruction=instruction,
         )
 
+    def _gift_bundle_phrase(self, bouquet_rub: int, *, is_repeat_order: bool, include_delivery_hint: bool = True) -> str:
+        threshold = self._free_threshold_rub(is_repeat_order)
+        sec_threshold = int(self._delivery.get("secateurs_gift_threshold_rub", 6500))
+        if bouquet_rub >= sec_threshold:
+            return "упаковка, доставка по основной черте города, секатор и доп. средство для ухода будут вам в подарок"
+        if bouquet_rub >= threshold:
+            return "упаковка, средство для ухода и доставка по основной черте города будут вам в подарок"
+        if not include_delivery_hint:
+            return "упаковка и средство для ухода будут вам в подарок"
+        order_hint = f"от {threshold} ₽" if is_repeat_order else f"на первый заказ от {threshold} ₽"
+        city_fee = int(self._delivery.get("city_fee_below_threshold_rub", 500))
+        return f"упаковка и средство для ухода будут вам в подарок; доставка по городу +{city_fee} ₽ ({order_hint} доставка тоже в подарок)"
+
     def _format_prompt_instruction(
         self,
         *,
@@ -333,15 +346,7 @@ class BouquetCalculator:
             )
             return " ".join(parts)
 
-        threshold = self._free_threshold_rub(is_repeat_order)
-        if primary.includes_free_gift_bundle:
-            gift_tail = " — упаковка, средство для ухода и доставка по основной черте города будут вам в подарок"
-        else:
-            order_hint = f"от {threshold} ₽" if is_repeat_order else f"на первый заказ от {threshold} ₽"
-            gift_tail = (
-                f" — упаковка и средство для ухода будут вам в подарок; доставка по городу +{primary.delivery_fee_rub} ₽ "
-                f"({order_hint} доставка тоже в подарок)"
-            )
+        gift_tail = " — " + self._gift_bundle_phrase(primary.wrapped_bouquet_rub, is_repeat_order=is_repeat_order)
 
         if is_even and len(odd_alts) == 2:
             low_o, high_o = odd_alts
@@ -443,12 +448,13 @@ class BouquetCalculator:
         extra_stems = up_n - fit_opt.stem_count
         extra_rub = up_p - fit_opt.wrapped_bouquet_rub
         disc_tail = " (посчитаем со скидкой 10% за больший объём)" if has_disc else ""
+        gift_line = self._gift_bundle_phrase(up_p, is_repeat_order=is_repeat_order)
         return (
             f"АПСЕЛЛ ПОД БЮДЖЕТ {budget_rub} ₽ (ОБЯЗАТЕЛЬНО ПРЕДЛОЖИ ОБА ВАРИАНТА): "
             f"1) В бюджет: {fit_opt.stem_count} шт. «{label}» — {fit_opt.wrapped_bouquet_rub} ₽; "
             f"2) Больше и пышнее: {up_n} шт. — {up_p} ₽{disc_tail} — "
             f"всего за +{extra_rub} ₽ клиент получит на {extra_stems} шт. больше, букет будет заметно объёмнее и эффектнее! "
-            f"Упаковка, средство для ухода и доставка по городу будут вам в подарок."
+            f"Для второго варианта {gift_line}."
         )
 
     def _resolve_context_flower_key(
