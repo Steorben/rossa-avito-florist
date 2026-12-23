@@ -114,3 +114,17 @@ def test_extract_two_varieties_in_one_message_ignores_conflicting_listing_title(
     by_key = {q.flower_key: q.primary.wrapped_bouquet_rub for q in quotes}
     assert by_key == {"red_monster": 8675, "explorer": 7175}
 
+
+def test_nobilis_branch_1000_vs_ny_composition_2500(calc: BouquetCalculator):
+    q_branch = calc.quote("3 ветки нобилиса", count=3)
+    assert q_branch is not None
+    assert q_branch.flower_key == "nobilis_branch"
+    assert q_branch.primary.ribbon_only_rub == 3000
+    assert q_branch.primary.wrapped_bouquet_rub == 3300
+
+    q_comp = calc.quote("новогодняя композиция из нобилиса", count=1)
+    assert q_comp is not None
+    assert q_comp.flower_key == "ny_nobilis"
+    assert q_comp.primary.wrapped_bouquet_rub == 2500
+
+
