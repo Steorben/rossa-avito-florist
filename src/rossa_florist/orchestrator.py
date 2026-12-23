@@ -34,6 +34,12 @@ REPEAT_ORDER_RE = re.compile(
     r"(?:уже\s+(?:заказывал|покупал|брал)[аи]?\s+у\s+вас|повторн[а-я]+\s+заказ|второй\s+раз\s+у\s+вас)",
     re.I,
 )
+OVER_10PCT_DISCOUNT_RE = re.compile(
+    r"(?:скидк[а-я]*|скин[ьте]+|дешевл[е]?)\D{0,18}\b(1[1-9]|[2-9]\d)\s*%|"
+    r"\b(1[1-9]|[2-9]\d)\s*%\D{0,18}(?:скидк[а-я]*|скин[ьте]+|дешевл[е]?)|"
+    r"(?:больше|свыше)\s*10\s*%",
+    re.I,
+)
 
 
 class AvitoSendPort(Protocol):
@@ -139,18 +145,27 @@ class FloristOrchestrator:
                 now_ts=now,
             )
 
-        hist_blob = " ".join(m.text for m in history[-8:])
+        hist_messages = [m.text for m in history[:-1] if m.text]
+        hist_blob = " ".join(hist_messages[-8:])
         quotes = self._calc.extract_quotes_from_text(
             latest_text,
             listing_title=listing.title,
             history_text=hist_blob,
             is_repeat_order=deal.is_repeat_customer,
+            active_flower_hint=deal.bouquet_summary,
+            history_messages=hist_messages[-12:],
         )
+
+        # Keep catalog search aligned with the flower discussed in recent turns (not an unrelated listing title)
+        cat_query = latest_text
+        if not self._calc.match_flower_key(latest_text):
+            fallback_hint = deal.bouquet_summary or (hist_messages[-1] if hist_messages else listing.title)
+            cat_query = f"{latest_text} {fallback_hint}"
 
         allow_photo_attach = customer_asked_for_bouquet_examples(latest_text)
         catalog_matches = (
             self._catalog.match(
-                f"{latest_text} {listing.title}",
+                cat_query,
                 target_budget_rub=deal.target_budget_rub,
                 exclude_ids=deal.sent_photo_ids,
                 limit=4,
@@ -304,6 +319,8 @@ class FloristOrchestrator:
             return "Клиент спрашивает стоимость по конкретному номеру фото из карусели объявления (бот не видит всю галерею)"
         if LIVE_FRIDGE_PHOTO_RE.search(text):
             return "Клиент просит живое фото цветов из холодильника / витрины прямо сейчас"
+        if OVER_10PCT_DISCOUNT_RE.search(text):
+            return "Клиент просит скидку больше 10% — нужно согласование руководства"
         return ""
 
     def _polite_handoff_line(self, text: str, *, already_greeted: bool, customer_name: str) -> str:
@@ -312,6 +329,8 @@ class FloristOrchestrator:
             return f"{prefix}Очень жаль, что так вышло. Уже передала ваш чат руководителю салона — сейчас подключимся и всё решим."
         if GALLERY_PHOTO_INDEX_RE.search(text):
             return f"{prefix}Сейчас сверю именно это фото из объявления с витриной и через пару минут напишу точную цену)"
+        if OVER_10PCT_DISCOUNT_RE.search(text):
+            return f"{prefix}Скидку до 10% могу сделать сразу, а по большей скидке сейчас уточню у руководства и сразу отпишусь)"
         return f"{prefix}Сейчас сфотографируем цветы с витрины и сразу пришлю вам сюда)"
 
     def _deliver_and_escalate(

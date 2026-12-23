@@ -23,6 +23,8 @@ class BouquetCalculator:
         self._delivery = config.get("delivery", {})
         self._flowers: dict[str, dict[str, Any]] = config.get("flowers", {})
         self._markup_pct = float(self._shop.get("avito_bouquet_markup_pct", 5.0))
+        self._big_disc_min_qty = int(self._shop.get("big_bouquet_discount_min_qty", 25))
+        self._max_auto_disc_pct = float(self._shop.get("max_auto_discount_pct", 10.0))
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> BouquetCalculator:
@@ -214,6 +216,28 @@ class BouquetCalculator:
             height_cm=height_cm,
         )
 
+        # Up to 10% discount may be offered confidently on big bouquets (25+ / 51+), except fixed items & peonies
+        discounted_10pct_rub: int | None = None
+        if (
+            not is_fixed
+            and spec.get("allow_volume_discount", True)
+            and count >= self._big_disc_min_qty
+            and self._max_auto_disc_pct > 0
+        ):
+            pack_fee = int(self._delivery.get("packaging_fee_rub", 300))
+            markup_on = bool(spec.get("apply_bouquet_markup", True))
+            if key == "blue_rose":
+                retail_unit = int(spec["preorder_retail_rub"] if is_preorder else spec["retail_rub"])
+            else:
+                heights = spec.get("heights_rub")
+                if isinstance(heights, dict) and height_cm is not None:
+                    retail_unit = {int(k): int(v) for k, v in heights.items()}.get(height_cm, int(spec.get("retail_rub", 0)))
+                else:
+                    retail_unit = int(spec.get("retail_rub", 0))
+            retail_wrapped = self.apply_bouquet_markup(count * retail_unit + pack_fee, enabled=markup_on)
+            cand_disc = round_half_up_10(retail_wrapped * (1.0 - self._max_auto_disc_pct / 100.0))
+            discounted_10pct_rub = min(cand_disc, primary.wrapped_bouquet_rub)
+
         odd_alts: list[PriceOption] = []
         if is_even:
             odd_alts = [
@@ -248,6 +272,7 @@ class BouquetCalculator:
             is_preorder=is_preorder,
             is_repeat_order=is_repeat_order,
             needs_mgr=needs_mgr,
+            discounted_10pct_rub=discounted_10pct_rub,
             note=note,
         )
 
@@ -262,6 +287,7 @@ class BouquetCalculator:
             is_preorder=is_preorder,
             is_repeat_order=is_repeat_order,
             requires_manager_quote=needs_mgr,
+            discounted_10pct_rub=discounted_10pct_rub,
             stock_or_preorder_note=note,
             primary=primary,
             odd_alternatives=odd_alts,
@@ -279,14 +305,20 @@ class BouquetCalculator:
         is_preorder: bool,
         is_repeat_order: bool,
         needs_mgr: bool,
+        discounted_10pct_rub: int | None = None,
         note: str,
     ) -> str:
         parts: list[str] = []
         if needs_mgr:
+            disc_hint = (
+                f" Скидку 10% можешь предложить сразу ({discounted_10pct_rub} ₽)."
+                if discounted_10pct_rub is not None
+                else ""
+            )
             parts.append(
-                f"По позиции «{title}» ({primary.stem_count} шт.) базовая сумма {primary.wrapped_bouquet_rub} ₽, "
-                "но спеццену на такой объём синих роз обязательно уточняем у руководства "
-                "(не обещай скидку от себя, передай запрос флористу)."
+                f"По позиции «{title}» ({primary.stem_count} шт.) базовая сумма {primary.wrapped_bouquet_rub} ₽.{disc_hint} "
+                "Если нужна скидка больше 10% или спеццена на крупный объём синих роз — обязательно уточняем у руководства "
+                "(передай запрос флористу)."
             )
             return " ".join(parts)
 
@@ -315,6 +347,12 @@ class BouquetCalculator:
                 f"готовый букет — {primary.wrapped_bouquet_rub} ₽{gift_tail}."
             )
 
+        if discounted_10pct_rub is not None:
+            parts.append(
+                f"На большой букет от {self._big_disc_min_qty} шт. смело предлагай скидку 10%: "
+                f"выйдет {discounted_10pct_rub} ₽ (если клиент просит скидку больше 10% — только по согласованию с руководством)."
+            )
+
         if is_remote:
             parts.append(
                 f"С учётом доставки в отдалённый район итого к оплате: {primary.total_with_delivery_rub} ₽."
@@ -323,16 +361,48 @@ class BouquetCalculator:
             parts.append(note)
         return " ".join(parts)
 
+    def _resolve_context_flower_key(
+        self,
+        *,
+        active_flower_hint: str,
+        history_messages: list[str] | None,
+        history_text: str,
+        listing_title: str,
+    ) -> str | None:
+        # 1. Explicit active deal summary
+        if active_flower_hint:
+            k = self.match_flower_key(active_flower_hint)
+            if k:
+                return k
+        # 2. Recent conversation turns, NEWEST first (never let an unrelated listing title override the chat!)
+        chunks: list[str] = []
+        if history_messages:
+            chunks.extend(history_messages)
+        elif history_text:
+            chunks.extend(re.split(r"[\n|]+", history_text))
+        for msg in reversed(chunks):
+            k = self.match_flower_key(msg)
+            if k:
+                return k
+        # 3. Last fallback: listing title
+        if listing_title:
+            return self.match_flower_key(listing_title)
+        return None
+
     def extract_quotes_from_text(
         self,
         text: str,
         listing_title: str = "",
         history_text: str = "",
         is_repeat_order: bool = False,
+        active_flower_hint: str = "",
+        history_messages: list[str] | None = None,
     ) -> list[PriceQuote]:
-        combined_ctx = f"{text} {listing_title} {history_text}"
+        combined_ctx = f"{text} {active_flower_hint} {history_text} {listing_title}"
         is_preorder = bool(re.search(r"предзаказ|к\s+3[01]\s+дек|на\s+нов[а-я]+\s+год|на\s+\d{1,2}\s+январ", combined_ctx, re.I))
         quotes: list[PriceQuote] = []
+        ctx_flower_key: str | None = None
+        ctx_flower_alias: str = ""
 
         for m in re.finditer(
             r"(?<!\d)(\d{1,3})\s*(?:шт\.?|штук|веток|роз[аыу]?|пион[аовы]*|хризантем[аыу]*|гортензи[ийяю]*|эустом[аыу]*)?\s*([^\d\n,.?!;:]{0,36})(?:\s*((?:50|60|70)\s*(?:см|cm)\b))?",
@@ -357,15 +427,25 @@ class BouquetCalculator:
                 is_preorder=is_preorder,
                 is_repeat_order=is_repeat_order,
             )
-            if q is None and listing_title:
-                # Keep height token from customer phrase while borrowing flower alias from listing title
-                q = self.quote(
-                    f"{phrase} {listing_title}",
-                    count=n,
-                    district_text=combined_ctx,
-                    is_preorder=is_preorder,
-                    is_repeat_order=is_repeat_order,
-                )
+            if q is None:
+                if ctx_flower_key is None:
+                    ctx_flower_key = self._resolve_context_flower_key(
+                        active_flower_hint=active_flower_hint,
+                        history_messages=history_messages,
+                        history_text=history_text,
+                        listing_title=listing_title,
+                    )
+                    if ctx_flower_key:
+                        aliases = self._flowers[ctx_flower_key].get("aliases") or []
+                        ctx_flower_alias = str(aliases[0]) if aliases else ""
+                if ctx_flower_alias:
+                    q = self.quote(
+                        f"{phrase} {ctx_flower_alias}",
+                        count=n,
+                        district_text=combined_ctx,
+                        is_preorder=is_preorder,
+                        is_repeat_order=is_repeat_order,
+                    )
             if q and not any(
                 existing.flower_key == q.flower_key
                 and existing.requested_count == q.requested_count

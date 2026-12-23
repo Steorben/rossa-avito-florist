@@ -165,3 +165,74 @@ def test_extract_nobilis_branches_and_uncounted_ny_composition(calc: BouquetCalc
     by_key = {q.flower_key: q.primary.wrapped_bouquet_rub for q in quotes}
     assert by_key == {"nobilis_branch": 3470, "ny_nobilis": 2500}
 
+
+def test_bare_followup_51_keeps_conversation_flower_over_peony_listing_title(calc: BouquetCalculator):
+    """Regression from live test chat: listing was 'Пионы по 750', user discussed roses, then wrote '51'."""
+    quotes = calc.extract_quotes_from_text(
+        "51",
+        listing_title="Пионы по 750 21/31/51 доставка Астрахань",
+        history_text="Здравствуйте! Сколько стоят 25 роз Ред Монстер? | 25 роз Ред Монстер — 9 110 ₽",
+    )
+    assert len(quotes) == 1
+    assert quotes[0].flower_key == "red_monster"
+    assert quotes[0].requested_count == 51
+    assert "скидк" in quotes[0].prompt_instruction.lower()
+    assert "10%" in quotes[0].prompt_instruction
+
+
+def test_bare_followup_51_uses_active_deal_summary_and_keeps_blue_roses_and_explorer(calc: BouquetCalculator):
+    q_exp = calc.extract_quotes_from_text(
+        "а 51?",
+        listing_title="Пионы по 750 21/31/51 доставка Астрахань",
+        active_flower_hint="Букет из 25 роз Эксплорер 60 см",
+    )
+    assert len(q_exp) == 1
+    assert q_exp[0].flower_key == "explorer"
+    assert q_exp[0].requested_count == 51
+    # 51 Explorer 60 cm volume tier: (51 * 275 + 300) * 1.05 = 15041.25 -> 15040 RUB
+    # Retail 10% off: (51 * 300 + 300) * 1.05 * 0.90 = 16380 * 0.90 = 14742 -> 14740 RUB (even better!)
+    assert "14740" in q_exp[0].prompt_instruction or "14 740" in q_exp[0].prompt_instruction
+
+    q_bigudi = calc.extract_quotes_from_text(
+        "а 51 тогда",
+        listing_title="Пионы по 750",
+        history_text="Есть хризантемы Бигуди? | К сожалению, хризантем Бигуди сейчас нет в наличии",
+    )
+    assert len(q_bigudi) == 1
+    assert q_bigudi[0].flower_key == "chrysanthemum_bigudi"
+    assert q_bigudi[0].in_stock is False
+
+
+def test_followup_height_change_keeps_active_flower_and_history_overrides_listing(calc: BouquetCalculator):
+    quotes = calc.extract_quotes_from_text(
+        "а 25 шт 70 см?",
+        listing_title="Пионы по 750",
+        history_text="Сколько 15 роз Мандарин Экспрешн 50 см? | 4 250 ₽",
+    )
+    assert len(quotes) == 1
+    assert quotes[0].flower_key == "mandarin"
+    assert quotes[0].height_cm == 70
+    assert quotes[0].requested_count == 25
+    assert "10%" in quotes[0].prompt_instruction
+
+
+def test_peony_25_does_not_auto_apply_10pct_discount(calc: BouquetCalculator):
+    q = calc.quote("пионы", count=25)
+    assert q is not None
+    assert q.flower_key == "peony"
+    assert q.primary.wrapped_bouquet_rub == 20000  # (25 * 750 + 300) * 1.05 = 20002.5 -> 20000
+    assert "без скидок" in q.prompt_instruction.lower()
+    assert "10%" not in q.prompt_instruction
+
+
+def test_25_red_monster_and_51_blue_roses_offer_10pct_discount_rule(calc: BouquetCalculator):
+    q_rm = calc.quote("ред монстер", count=25)
+    assert q_rm is not None
+    # Retail wrapped = (25 * 335 + 300) * 1.05 = 9108.75 -> 9110
+    # 10% off = 9110 * 0.90 = 8199 -> 8200
+    assert q_rm.primary.wrapped_bouquet_rub == 9110
+    assert q_rm.discounted_10pct_rub == 8200
+    assert "8200" in q_rm.prompt_instruction or "8 200" in q_rm.prompt_instruction
+    assert "10%" in q_rm.prompt_instruction
+
+

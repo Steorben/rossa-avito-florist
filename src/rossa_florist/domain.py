@@ -78,6 +78,7 @@ class PriceQuote(BaseModel):
     is_preorder: bool = False
     is_repeat_order: bool = False
     requires_manager_quote: bool = False
+    discounted_10pct_rub: int | None = None
     stock_or_preorder_note: str = ""
     primary: PriceOption
     odd_alternatives: list[PriceOption] = Field(default_factory=list)

@@ -10,6 +10,8 @@ shop:
   sbp_recipient: "Кучерявенко К."
   preorder_deposit_pct: 50
   avito_bouquet_markup_pct: 5
+  big_bouquet_discount_min_qty: 25
+  max_auto_discount_pct: 10
 
 delivery:
   free_threshold_rub: 3500

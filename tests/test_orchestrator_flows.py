@@ -356,5 +356,49 @@ def test_bigudi_photo_request_prefers_chrysanthemum_bouquet_over_cotton_mix(tmp_
     assert matches[0].id == "bq_chrys"
 
 
+def test_over_10pct_discount_request_escalates_to_manager(tmp_path: Path):
+    """Policy: up to 10% discount may be offered freely; >10% requires manager approval."""
+    store = SessionStore(tmp_path / "sessions.db")
+    calc = BouquetCalculator.from_yaml(PRICING_YAML)
+    avito = FakeAvitoPort()
+    crm = FakeCrmPort()
+    brain = StubBrain(AgentDecision(action="reply", reply_text="Хорошо, сделаю скидку 20%!"))
+    orch = FloristOrchestrator(store=store, calculator=calc, brain=brain, avito=avito, crm=crm, shop_user_id=SHOP_UID)
+
+    raw = [{"id": "m1", "author_id": 555, "type": "text", "created": 1_766_400_100, "content": {"text": "А скидку 20% сделаете на 51 розу?"}}]
+    res = orch.process_chat(chat_id="u2i-disc20", customer_name="Олег", listing=ListingContext(title="Розы"), raw_messages=raw, now_ts=1_766_400_105)
+    assert res.status == "escalated"
+    assert len(crm.escalations) == 1
+    assert "10%" in res.reply_text
+    assert "20%" not in res.reply_text
+
+
+def test_orchestrator_passes_conversation_history_newest_first_to_avoid_peony_override(tmp_path: Path):
+    """End-to-end check: listing is 'Пионы по 750', previous turn discussed roses, latest turn is bare '51'."""
+    store = SessionStore(tmp_path / "sessions.db")
+    calc = BouquetCalculator.from_yaml(PRICING_YAML)
+    avito = FakeAvitoPort()
+    crm = FakeCrmPort()
+    brain = StubBrain(AgentDecision(action="reply", reply_text="51 роза Эксплорер — 14 740 ₽ со скидкой 10%"))
+    orch = FloristOrchestrator(store=store, calculator=calc, brain=brain, avito=avito, crm=crm, shop_user_id=SHOP_UID)
+
+    t0 = 1_766_401_000
+    raw = [
+        {"id": "m1", "author_id": 999, "type": "text", "created": t0, "content": {"text": "Сколько 25 роз Эксплорер?"}},
+        {"id": "m2", "author_id": SHOP_UID, "type": "text", "created": t0 + 10, "content": {"text": "25 роз Эксплорер — 7 530 ₽"}},
+        {"id": "m3", "author_id": 999, "type": "text", "created": t0 + 20, "content": {"text": "51"}},
+    ]
+    store.ensure_session("u2i-51", customer_name="Кирилл", listing=ListingContext(title="Пионы по 750"))
+    store.record_bot_reply("u2i-51", "m2", "25 роз Эксплорер — 7 530 ₽", created_ts=t0 + 10)
+    orch.process_chat(chat_id="u2i-51", customer_name="Кирилл", listing=ListingContext(title="Пионы по 750"), raw_messages=raw, now_ts=t0 + 25)
+
+    assert brain.last_prompt_ctx is not None
+    quotes = brain.last_prompt_ctx["quotes"]
+    assert len(quotes) == 1
+    assert quotes[0].flower_key == "explorer"
+    assert quotes[0].requested_count == 51
+
+
+
 
 
