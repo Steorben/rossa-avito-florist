@@ -113,6 +113,27 @@ def test_peonies_750_and_blue_roses_and_nobilis(calc: BouquetCalculator):
     assert q7.flower_key == "peony"
     assert q7.primary.wrapped_bouquet_rub == 5830
 
+
+def test_blue_and_sky_blue_peonies_800_do_not_break_regular_peonies(calc: BouquetCalculator):
+    # 7 blue peonies: (7 * 800 + 300) * 1.05 = 5900 * 1.05 = 6195 -> 6200 RUB
+    q_blue = calc.quote("синие пионы", count=7)
+    assert q_blue is not None
+    assert q_blue.flower_key == "blue_peony"
+    assert q_blue.primary.wrapped_bouquet_rub == 6200
+
+    # 25 sky-blue peonies: big bouquet discount (10%) and secateurs gift (>= 6500 RUB)
+    q_sky = calc.quote("голубые пионы", count=25)
+    assert q_sky is not None
+    assert q_sky.flower_key == "blue_peony"
+    assert "10%" in q_sky.prompt_instruction
+    assert "секатор" in q_sky.prompt_instruction.lower()
+
+    # Regular peonies must stay at 750 RUB/stem
+    q_reg = calc.quote("розовые пионы", count=7)
+    assert q_reg is not None
+    assert q_reg.flower_key == "peony"
+    assert q_reg.primary.wrapped_bouquet_rub == 5830
+
     # 51 blue roses NY pre-order: (51 * 320 + 300) * 1.05 = 16620 * 1.05 = 17451 -> 17450 RUB
     q51_pre = calc.quote("синие розы", count=51, is_preorder=True)
     assert q51_pre.requires_manager_quote is False
