@@ -231,6 +231,9 @@ class FloristOrchestrator:
                 and decision.updated_deal.agreed_price_rub == deal.agreed_price_rub
             ):
                 decision.updated_deal.agreed_price_rub = None
+            # If a single explicit quote was computed and LLM left agreed_price_rub empty, persist it so follow-up delivery questions know the threshold!
+            if len(quotes) == 1 and quotes[0].in_stock and decision.updated_deal.agreed_price_rub is None:
+                decision.updated_deal.agreed_price_rub = quotes[0].discounted_10pct_rub or quotes[0].primary.wrapped_bouquet_rub
             self._store.save_deal_state(chat_id, decision.updated_deal)
             deal = decision.updated_deal
 
@@ -273,14 +276,13 @@ class FloristOrchestrator:
             q_match = re.search(r"([.!)])(\s+[^.!?]+\?)$", clean_reply)
             if q_match:
                 idx = q_match.start(2)
-                clean_reply = f"{clean_reply[:idx]} {bonus_sent}{clean_reply[idx:]}"
+                clean_reply = f"{clean_reply[:idx].rstrip(' .?!')}. {bonus_sent}{clean_reply[idx:]}"
             elif clean_reply.endswith("?"):
-                # Split before the last sentence if possible
                 prev_end = max(clean_reply.rfind(". "), clean_reply.rfind(") "), clean_reply.rfind("! "))
                 if prev_end != -1:
                     clean_reply = f"{clean_reply[:prev_end + 1]} {bonus_sent} {clean_reply[prev_end + 2:]}"
                 else:
-                    clean_reply = f"{bonus_sent} {clean_reply}"
+                    clean_reply = f"{clean_reply} {bonus_sent}"
             else:
                 clean_reply = f"{clean_reply.rstrip(' .)')}. {bonus_sent}"
             clean_reply = sanitize_outgoing_reply(clean_reply, already_greeted=False, allow_sbp_phone=allow_sbp, sad_context=sad_flag)

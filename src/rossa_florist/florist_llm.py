@@ -144,7 +144,16 @@ def sanitize_outgoing_reply(
 
     cleaned = INCLUDED_IN_PRICE_RE.sub(_rewrite_included_to_gift, cleaned)
     cleaned = re.sub(r"\s*(?:с\s+уч[её]том|включая)\s+(?:сборки|оформления|упаковки)\b", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\?\s*\.", "?", cleaned)
     cleaned = re.sub(r"\.\s*,", ".", cleaned)
+    # Never let LLM hallucinate the SBP recipient's name
+    if allow_sbp_phone and "989" in cleaned and "535" in cleaned:
+        cleaned = re.sub(
+            r"(получатель\s+)[А-ЯЁ][а-яё]+(?:\s+[А-ЯЁ]\.?)?",
+            r"\1Кучерявенко К.",
+            cleaned,
+            flags=re.I,
+        )
     cleaned = re.sub(r"\s+,", ",", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
     cleaned = cleaned.lstrip(" ,.-")
