@@ -649,7 +649,8 @@ class BouquetCalculator:
             )
             if q is None:
                 # Russian word order often puts flower before count: "букет белых роз 15 штук"
-                prev_ctx = cleaned_text[max(0, m.start() - 32):m.start()]
+                # Strip heights from prev_ctx so a previous bouquet's height never overrides this phrase's height
+                prev_ctx = HEIGHT_CM_RE.sub(" ", cleaned_text[max(0, m.start() - 32):m.start()])
                 if prev_ctx.strip():
                     q = self.quote(
                         f"{prev_ctx} {phrase}",
