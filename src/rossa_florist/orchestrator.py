@@ -11,7 +11,7 @@ from rossa_florist.avito_adapter import AvitoApiError
 from rossa_florist.calculator import BouquetCalculator
 from rossa_florist.catalog import BouquetCatalog, customer_asked_for_bouquet_examples
 from rossa_florist.domain import AgentDecision, ListingContext
-from rossa_florist.florist_llm import sanitize_outgoing_reply
+from rossa_florist.florist_llm import is_sad_context, sanitize_outgoing_reply
 from rossa_florist.memory import SessionStore
 
 GALLERY_PHOTO_INDEX_RE = re.compile(
@@ -171,6 +171,15 @@ class FloristOrchestrator:
                 is_repeat_order=deal.is_repeat_customer,
             )
 
+        delivery_note = ""
+        if not quotes:
+            eff_price = deal.agreed_price_rub
+            delivery_note = self._calc.build_delivery_instruction(
+                latest_text,
+                agreed_price_rub=eff_price,
+                is_repeat_order=deal.is_repeat_customer,
+            )
+
         # Keep catalog search aligned with the flower discussed in recent turns (not an unrelated listing title)
         cat_query = latest_text
         if not self._calc.match_flower_key(latest_text):
@@ -204,11 +213,24 @@ class FloristOrchestrator:
             catalog_matches=catalog_matches,
             allow_photo_attach=allow_photo_attach,
             budget_upsell_note=budget_upsell_note,
+            delivery_note=delivery_note,
             now_str=now_str,
             is_open_now=is_open,
         )
 
         if decision.updated_deal is not None:
+            # Guard against LLM storing a bare stem count (e.g. "26") as delivery_date_text
+            dtxt = (decision.updated_deal.delivery_date_text or "").strip()
+            if dtxt and re.fullmatch(r"\d{1,2}", dtxt):
+                decision.updated_deal.delivery_date_text = deal.delivery_date_text
+            # Guard against stale agreed_price_rub when bouquet_summary changed
+            if (
+                decision.updated_deal.bouquet_summary
+                and deal.bouquet_summary
+                and decision.updated_deal.bouquet_summary != deal.bouquet_summary
+                and decision.updated_deal.agreed_price_rub == deal.agreed_price_rub
+            ):
+                decision.updated_deal.agreed_price_rub = None
             self._store.save_deal_state(chat_id, decision.updated_deal)
             deal = decision.updated_deal
 
@@ -231,12 +253,14 @@ class FloristOrchestrator:
             PAYMENT_STAGE_RE.search(latest_text)
             or (deal.delivery_date_text and (deal.delivery_address or deal.delivery_mode in ("pickup", "ask_recipient_by_phone")))
         )
+        sad_flag = is_sad_context(latest_text) or is_sad_context(hist_blob)
         clean_reply = sanitize_outgoing_reply(
             decision.reply_text,
             already_greeted=already_greeted,
             allow_sbp_phone=allow_sbp,
+            sad_context=sad_flag,
         )
-        # Deterministically mention the 6 500 RUB gift bonus whenever a quote/upsell qualifies and the LLM skipped it
+        # Deterministically mention the 6 500 RUB gift bonus cleanly BEFORE any trailing question (no "? —" or extra ")")
         has_secateurs_tier = (
             decision.action == "reply"
             and (
@@ -245,7 +269,21 @@ class FloristOrchestrator:
             )
         )
         if has_secateurs_tier and "секатор" not in clean_reply.lower():
-            clean_reply = clean_reply.rstrip(" .)") + " — а ещё положим секатор и доп. средство для ухода в подарок)"
+            bonus_sent = "А ещё положим секатор и доп. средство для ухода в подарок."
+            q_match = re.search(r"([.!)])(\s+[^.!?]+\?)$", clean_reply)
+            if q_match:
+                idx = q_match.start(2)
+                clean_reply = f"{clean_reply[:idx]} {bonus_sent}{clean_reply[idx:]}"
+            elif clean_reply.endswith("?"):
+                # Split before the last sentence if possible
+                prev_end = max(clean_reply.rfind(". "), clean_reply.rfind(") "), clean_reply.rfind("! "))
+                if prev_end != -1:
+                    clean_reply = f"{clean_reply[:prev_end + 1]} {bonus_sent} {clean_reply[prev_end + 2:]}"
+                else:
+                    clean_reply = f"{bonus_sent} {clean_reply}"
+            else:
+                clean_reply = f"{clean_reply.rstrip(' .)')}. {bonus_sent}"
+            clean_reply = sanitize_outgoing_reply(clean_reply, already_greeted=False, allow_sbp_phone=allow_sbp, sad_context=sad_flag)
 
         if self._dry_run:
             return ProcessResult(
@@ -260,6 +298,8 @@ class FloristOrchestrator:
             self._store.record_bot_reply(chat_id, sent_id, clean_reply, created_ts=now)
         except AvitoApiError as err:
             reason = f"Ошибка отправки в Авито (HTTP {err.status_code}): {err.detail}"
+            # Pause chat for 15 min so polling loop never spams Telegram every 20s on HTTP 402
+            self._store.pause_for_human(chat_id, duration_sec=900, now_ts=now)
             self._crm.send_escalation(
                 chat_id=chat_id,
                 customer_name=customer_name,

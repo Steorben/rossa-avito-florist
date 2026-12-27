@@ -34,9 +34,15 @@ INTERNAL_FLAG_RE = re.compile(
 )
 
 FORBIDDEN_EXT_RE = re.compile(
-    r"(?:https?://\S+|t\.me/\S+|wa\.me/\S+|vk\.com/\S+|@[a-zA-Z0-9_]{3,}|\b(?:telegram|телеграм[а-я]*|whatsapp|ватсап[а-я]*|вайбер|viber|инстаграм[а-я]*|instagram)\b)",
+    r"(?:https?://\S+|t\.me/\S+|wa\.me/\S+|vk\.com/\S+|@[a-zA-Z0-9_]{3,}|"
+    r"\b[a-z0-9\-]{2,}\.(?:ru|com|рф|net|org|me|su|shop)\b|"
+    r"\b(?:telegram|телеграм[а-я]*|tele[\s\-]+gram|тг|whatsapp|ватс\s*апп?[а-я]*|whats[\s\-]+app|вайбер|viber|инстаграм[а-я]*|instagram|вк|vk)\b)",
     re.I,
 )
+
+ANY_PHONE_RE = re.compile(r"(?:\+?7|8)[\s\-()]*\d{3}[\s\-()]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}")
+
+SAD_CONTEXT_RE = re.compile(r"умер\w*|похорон\w*|скончал\w*|смерт\w*|болеет|реанимаци\w*|госпитал\w*|трагеди\w*", re.I)
 
 ROBOTIC_FLUFF_RE = re.compile(
     r"(?:это\s+отличн[а-я]+\s+(?:вариант|выбор|решение)(?:\s+для\s+сюрприза)?[!.,\s]*|"
@@ -45,7 +51,8 @@ ROBOTIC_FLUFF_RE = re.compile(
 )
 
 INCLUDED_IN_PRICE_RE = re.compile(
-    r",?\s*(?:в\s+(?:эту\s+)?(?:стоимость|цену|сумму)\s+(?:уже\s+)?(?:включен[аыо]?|вход[ия]т)\s+([^.!?\n]+)|"
+    r"(?:([.,;!?]\s*|\A)\s*)?(?:в\s+(?:эту\s+)?(?:стоимость|цену|сумму)\s+(?:уже\s+)?(?:включен[аыо]?|вход[ия]т)\s+([^.!?\n]+)|"
+    r"включен[аыо]?\s+ли\s+([^.!?\n]+)\??\s*(?:да!?)?|"
     r"([^,.!?\n]*?(?:упаковк|доставк)[^,.!?\n]*?)\s+(?:уже\s+)?(?:включен[аыо]?|вход[ия]т)\s+в\s+(?:эту\s+)?(?:стоимость|цену|сумму))",
     re.I,
 )
@@ -55,9 +62,19 @@ def detect_customer_doubt(text: str) -> bool:
     return bool(DOUBT_RE.search(text or ""))
 
 
+def is_sad_context(text: str) -> bool:
+    return bool(SAD_CONTEXT_RE.search(text or ""))
+
+
 def _rewrite_included_to_gift(match: re.Match[str]) -> str:
-    items = (match.group(1) or match.group(2) or "упаковка и доставка по городу").strip()
-    return f", а {items} будут вам в подарок"
+    sep = match.group(1) or ""
+    items = (match.group(2) or match.group(3) or match.group(4) or "упаковка и доставка по городу").strip(" ,.!?")
+    is_plural = bool(re.search(r"\bи\b|,", items))
+    verb = "будут" if is_plural else "будет"
+    if sep.startswith((".", "!", "?")) or not sep:
+        prefix = f"{sep.rstrip()} " if sep.startswith((".", "!", "?")) else ""
+        return f"{prefix}{items[0].upper() + items[1:] if items else ''} {verb} вам в подарок"
+    return f", а {items} {verb} вам в подарок"
 
 
 DIMINUTIVE_MAP: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -83,6 +100,9 @@ DIMINUTIVE_MAP: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bкоробочка\b", re.I), "коробка"),
     (re.compile(r"\bподарочек\b", re.I), "подарок"),
     (re.compile(r"\bрубликов\b", re.I), "рублей"),
+    (re.compile(r"\bроскошн(?:ый|ая|ое|ые|ых|ым|ому)\b", re.I), "пышный"),
+    (re.compile(r"\bпышненьк(?:ий|ая|ое|ие)\b", re.I), "пышный"),
+    (re.compile(r"\bсвеженьк(?:ий|ая|ое|ие)\b", re.I), "свежий"),
 )
 
 
@@ -106,23 +126,28 @@ def _limit_closing_brackets(text: str) -> str:
     return re.sub(r"\.\s*\.", ".", "".join(chars))
 
 
-def sanitize_outgoing_reply(text: str, *, already_greeted: bool, allow_sbp_phone: bool = False) -> str:
+def sanitize_outgoing_reply(
+    text: str,
+    *,
+    already_greeted: bool,
+    allow_sbp_phone: bool = False,
+    sad_context: bool = False,
+) -> str:
     """Deterministic post-filter guaranteeing live tone, gift framing, zero diminutives/flags, and Avito anti-ban safety."""
     cleaned = INTERNAL_FLAG_RE.sub("", text or "").strip()
 
-    # Strip obvious AI/bot clichés ("Это отличный вариант для сюрприза!", "деликатно свяжемся")
     cleaned = ROBOTIC_FLUFF_RE.sub("", cleaned).strip()
     cleaned = re.sub(r"\bделикатно\s+(свяжемся|уточним|позвоним|напишем)\b", r"\1", cleaned, flags=re.I)
 
-    # Remove diminutives (professional boutique tone)
     for pat, repl in DIMINUTIVE_MAP:
         cleaned = pat.sub(repl, cleaned)
 
-    # Never frame packaging/delivery/assembly as "included in price" (prevents discount haggling to remove wrap/assembly)
     cleaned = INCLUDED_IN_PRICE_RE.sub(_rewrite_included_to_gift, cleaned)
     cleaned = re.sub(r"\s*(?:с\s+уч[её]том|включая)\s+(?:сборки|оформления|упаковки)\b", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\.\s*,", ".", cleaned)
     cleaned = re.sub(r"\s+,", ",", cleaned)
-    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    cleaned = cleaned.lstrip(" ,.-")
 
     if already_greeted:
         cleaned = GREETING_PREFIX_RE.sub("", cleaned).strip()
@@ -132,10 +157,20 @@ def sanitize_outgoing_reply(text: str, *, already_greeted: bool, allow_sbp_phone
         cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,.-")
 
     if not allow_sbp_phone:
-        cleaned = re.sub(r"(?:\+7|8)\s*\(?989\)?[\s\-]*535[\s\-]*78[\s\-]*02", "", cleaned).strip()
+        cleaned = ANY_PHONE_RE.sub("", cleaned).strip()
+    else:
+        def _keep_only_sbp(m: re.Match[str]) -> str:
+            digits = re.sub(r"\D", "", m.group(0))
+            return m.group(0) if digits.endswith("9895357802") else ""
+        cleaned = ANY_PHONE_RE.sub(_keep_only_sbp, cleaned).strip()
 
-    cleaned = _limit_closing_brackets(cleaned)
+    if sad_context:
+        cleaned = re.sub(r"\s*\)", ".", cleaned)
+        cleaned = re.sub(r"\.\.+", ".", cleaned)
+    else:
+        cleaned = _limit_closing_brackets(cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    cleaned = cleaned.lstrip(" ,.-")
     if cleaned:
         cleaned = cleaned[0].upper() + cleaned[1:]
     return cleaned
@@ -231,23 +266,23 @@ class FloristBrain:
                     ],
                     "generationConfig": {"temperature": 0.2, "maxOutputTokens": 120},
                 }
-                for m in (
-                    "gemini-3.8-flash",
-                    "gemini-3.5-flash",
-                    "gemini-3-flash-preview",
-                    "gemini-3.5-flash-lite",
-                    "gemini-3.1-flash-lite-preview",
-                ):
-                    r = client.post(
-                        f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
-                        params={"key": self._keys[0]},
-                        json=payload,
-                    )
-                    if r.status_code == 200:
-                        parts = r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                        txt = " ".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
-                        if txt:
-                            return txt
+                for key in self._keys:
+                    for m in (
+                        "gemini-3.5-flash-lite",
+                        "gemini-3.1-flash-lite-preview",
+                        "gemini-3-flash-preview",
+                        "gemini-3.5-flash",
+                    ):
+                        r = client.post(
+                            f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
+                            params={"key": key},
+                            json=payload,
+                        )
+                        if r.status_code == 200:
+                            parts = r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                            txt = " ".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+                            if txt:
+                                return txt
         except Exception:
             return ""
         return ""
@@ -263,6 +298,7 @@ class FloristBrain:
         catalog_matches: list[BouquetCatalogItem] | None,
         allow_photo_attach: bool,
         budget_upsell_note: str = "",
+        delivery_note: str = "",
         already_greeted: bool,
         doubt_flag: bool,
         now_str: str,
@@ -287,6 +323,7 @@ class FloristBrain:
             else ""
         )
         upsell_block = f"\n{budget_upsell_note}\n" if budget_upsell_note else ""
+        delivery_block = f"\n{delivery_note}\n" if delivery_note else ""
         catalog_block = ""
         if catalog_matches:
             lines = [
@@ -310,7 +347,8 @@ class FloristBrain:
             else f"Сейчас в Астрахани {now_str} (вне часов 10:00–21:00 — если речь о доставке рано утром, максимум 1 раз упомяни открытие в 10:00)."
         )
 
-        # First-touch / qualification pattern: ask for missing budget & date right away while still answering briefly
+        last_florist_msg = next((m.text.lower() for m in reversed(history) if m.role == "florist"), "")
+        already_asked_qual = bool(re.search(r"бюджет|на\s+какую\s+сумму|на\s+когда|на\s+какое\s+число", last_florist_msg))
         missing_qual: list[str] = []
         if not deal.target_budget_rub and not deal.agreed_price_rub and not quotes:
             missing_qual.append("бюджет")
@@ -321,7 +359,7 @@ class FloristBrain:
             f"Коротко ответь на его вопрос (без воды!) и **сразу мягко уточни {', '.join(missing_qual)}** — "
             "например: «Подскажите, на какой бюджет примерно рассчитываете и на когда нужен букет?» "
             "(НЕ переспрашивай то, что клиент уже указал в чате или в `DealState`).\n"
-            if missing_qual
+            if (missing_qual and not already_asked_qual)
             else ""
         )
 
@@ -357,10 +395,12 @@ class FloristBrain:
             f"- Память по этому клиенту (держи дату и договорённости!): {deal.model_dump_json()}\n"
             "- СЮРПРИЗ ПО НОМЕРУ ПОЛУЧАТЕЛЯ: если заказчик даёт телефон получателя, чтобы мы сами узнали время и адрес — подтверди живо («Конечно, свяжемся с получателем и всё уточним) Время и адрес доставки»), поставь delivery_mode='ask_recipient_by_phone' и адрес у заказчика НЕ проси.\n"
             "- ОПЛАТА СБП: +7 (989) 535-78-02 (Сбербанк или Альфа-Банк, Кучерявенко К., предоплата 50% для брони, остаток после живого фото готового букета) — ТОЛЬКО когда букет, дата и доставка/самовывоз согласованы. Поле `order_ready_summary` оставляй ПУСТЫМ `\"\"`, пока клиент явно не подтвердил заказ и не прислал адрес, самовывоз или номер получателя!\n"
-            "- ЧЕСТНАЯ ЭСКАЛАЦИЯ: если просят живое фото с витрины прямо сейчас, спрашивают конкретное фото №2/№3 из объявления, жалуются или просят нестандартную скидку — action='escalate_after_reply', коротко ответь («Сейчас уточню у флориста у витрины и сразу отпишусь)») и укажи escalation_reason."
+            "- ЧЕСТНАЯ ЭСКАЛАЦИЯ: ставь action='escalate_after_reply' ТОЛЬКО если клиент просит **живое фото с витрины/холодильника прямо сейчас**, спрашивает конкретное фото №2/№3 из объявления, жалуется или просит скидку больше 10% (коротко ответь: «Сейчас уточню у флориста у витрины и сразу отпишусь)» и укажи escalation_reason). На обычную просьбу показать примеры из каталога НЕ эскалируй — используй `attach_photo_ids`.\n"
+            "- ПРЕДЗАКАЗ СИНИХ РОЗ: цена предзаказа 365 ₽/шт., бронь по предоплате 50%, розы поступают уже готового насыщенного синего оттенка (из наличия на сегодня — 399 ₽/шт.)."
             f"{doubt_rule}"
             f"{quotes_block}"
             f"{upsell_block}"
+            f"{delivery_block}"
             f"{catalog_block}\n"
         )
 
@@ -377,6 +417,7 @@ class FloristBrain:
         catalog_matches: list[BouquetCatalogItem] | None = None,
         allow_photo_attach: bool = False,
         budget_upsell_note: str = "",
+        delivery_note: str = "",
         now_str: str = "14:00",
         is_open_now: bool = True,
     ) -> AgentDecision:
@@ -396,6 +437,7 @@ class FloristBrain:
             catalog_matches=catalog_matches,
             allow_photo_attach=allow_photo_attach,
             budget_upsell_note=budget_upsell_note,
+            delivery_note=delivery_note,
             already_greeted=already_greeted,
             doubt_flag=doubt_flag,
             now_str=now_str,

@@ -210,6 +210,19 @@ def main() -> int:
                 "",
             )
             msgs = avito.get_chat_messages(cid, limit=35)
+            # Pre-cache Vision notes for recent incoming customer photos so FloristBrain sees what the buyer sent
+            for m in msgs[-5:]:
+                if m.get("type") == "image" and int(m.get("author_id") or 0) != uid:
+                    sizes = ((m.get("content") or {}).get("image") or {}).get("sizes") or {}
+                    if isinstance(sizes, dict) and sizes:
+                        def _area(kv):
+                            parts = str(kv[0]).lower().split("x")
+                            return int(parts[0]) * int(parts[1]) if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit() else 0
+                        url = str(max(sizes.items(), key=_area)[1])
+                        if store.get_cached_vision(url) is None:
+                            note = brain.describe_image(url)
+                            if note:
+                                store.save_cached_vision(url, note)
             res = orch.process_chat(chat_id=cid, customer_name=cust_name, listing=listing, raw_messages=msgs)
             print(f"[{cid}] {cust_name}: status={res.status} provider={res.provider} reply={res.reply_text[:90]}")
             if not dry_run and res.status in ("replied", "escalated"):

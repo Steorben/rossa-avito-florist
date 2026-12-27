@@ -91,13 +91,14 @@ class AvitoAdapter:
                 raise AvitoApiError(r.status_code, r.text[:240])
             return list(reversed(r.json().get("messages") or []))
 
-    def mark_read(self, chat_id: str) -> None:
+    def mark_read(self, chat_id: str) -> bool:
         with httpx.Client(timeout=10.0) as http:
             tok = self._get_token(http)
-            http.post(
+            r = http.post(
                 f"https://api.avito.ru/messenger/v1/accounts/{self.user_id}/chats/{chat_id}/read",
                 headers={"Authorization": f"Bearer {tok}"},
             )
+            return r.status_code in (200, 201, 204)
 
     def send_text(self, chat_id: str, text: str) -> str:
         with httpx.Client(timeout=15.0) as http:
@@ -124,9 +125,11 @@ class AvitoAdapter:
             if up.status_code not in (200, 201):
                 raise AvitoApiError(up.status_code, f"Image upload failed: {up.text[:240]}")
             up_data = up.json()
-            if not isinstance(up_data, dict) or not up_data:
-                raise AvitoApiError(502, "Empty image upload payload from Avito")
+            if not isinstance(up_data, dict) or not up_data or "error" in up_data:
+                raise AvitoApiError(502, f"Invalid image upload payload from Avito: {str(up_data)[:200]}")
             image_id = str(next(iter(up_data.keys())))
+            if not image_id or image_id.lower() in ("error", "message", "status"):
+                raise AvitoApiError(502, f"Suspicious image_id from Avito: {image_id}")
 
             sent = http.post(
                 f"https://api.avito.ru/messenger/v1/accounts/{self.user_id}/chats/{chat_id}/messages/image",

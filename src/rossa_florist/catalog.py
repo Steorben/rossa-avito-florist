@@ -28,7 +28,10 @@ FLOWER_STEMS = (
     "эустом",
     "нобилис",
     "сини",
+    "роз",
 )
+
+COLOR_STEMS = ("син", "голуб", "бордов", "красн", "бел", "кремов")
 
 
 def customer_asked_for_bouquet_examples(text: str) -> bool:
@@ -76,6 +79,7 @@ class BouquetCatalog:
         excluded = set(exclude_ids or [])
         low_q = (query_text or "").lower()
         wanted_tokens = [tok for tok in FLOWER_STEMS if tok in low_q]
+        wanted_colors = [c for c in COLOR_STEMS if c in low_q]
 
         scored: list[tuple[float, BouquetCatalogItem]] = []
         for item in self._items.values():
@@ -83,18 +87,27 @@ class BouquetCatalog:
                 continue
             title_low = item.title.lower()
             hay = f"{title_low} {item.composition.lower()}"
+
             # Never confuse real peonies with peony-shaped spray roses
             if "пион" in wanted_tokens and "пионовид" not in low_q and not re.search(r"\bпион(?!овид)", hay):
                 continue
 
-            score = 0.0
+            flower_score = 0.0
             for tok in wanted_tokens:
                 if tok in hay:
-                    score += 25.0
+                    flower_score += 25.0
                 if tok in title_low:
-                    score += 20.0
+                    flower_score += 20.0
 
-            # When buyer asks for out-of-stock Bigudi, prefer clean single/spray chrysanthemum bouquets over mixed cotton sets
+            # Never return completely unrelated flowers (e.g. chrysanthemums for roses) just because price matches!
+            if wanted_tokens and flower_score == 0.0:
+                continue
+
+            score = flower_score
+            for col in wanted_colors:
+                if col in hay:
+                    score += 8.0
+
             if "бигуд" in low_q and "хризантем" in hay:
                 if "одноголов" in hay or "кустов" in hay:
                     score += 18.0

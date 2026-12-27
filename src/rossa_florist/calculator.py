@@ -8,18 +8,66 @@ import yaml
 from rossa_florist.domain import PriceOption, PriceQuote
 
 HEIGHT_CM_RE = re.compile(r"\b(50|60|70)\s*(?:см|cm)\b", re.I)
-BUDGET_RE = re.compile(
-    r"(?:бюджет\w*|до|на|в\s+районе|около|до\s+суммы|рассчитыва\w+\s+на|уложиться\s+в)\s*"
-    r"(\d{1,2}(?:[.,]\d)?)\s*(?:к\b|k\b|тыс\.?(?:\s*руб\w*)?)|"
-    r"(?:бюджет\w*|до|на|в\s+районе|около|рассчитыва\w+\s+на|уложиться\s+в)\s*"
+
+NO_PACK_RE = re.compile(
+    r"(?:без\s+упаковк|чисто\s+(?:розы|цветы|пионы|хризантем)|под\s+(?:атласную\s+)?лент|только\s+(?:цветы|стебл|розы))",
+    re.I,
+)
+
+# Budget extraction: supports "до 3000 руб", "в пределах 5тыс", "5-10 тыс", "до 10т.р", "около 1000-1500", "5к"
+_BUDGET_RANGE_K_RE = re.compile(r"\b\d{1,2}\s*[-–]\s*(\d{1,2}(?:[.,]\d)?)\s*(?:к\b|k\b|тыс\.?|т\.?\s*р\.?)", re.I)
+_BUDGET_RANGE_RUB_RE = re.compile(r"\b\d{4,6}\s*[-–]\s*(\d{4,6})(?:\s*(?:₽|руб\w*|р\.?(?!\w)))?", re.I)
+_BUDGET_SINGLE_K_RE = re.compile(
+    r"(?:бюджет\w*|до|на|в\s+районе|в\s+пределах|около|рассчитыва\w+\s+на|уложиться\s+в)?\s*"
+    r"(\d{1,2}(?:[.,]\d)?)\s*(?:к\b|k\b|тыс\.?(?:\s*руб\w*)?|т\.?\s*р\.?)",
+    re.I,
+)
+_BUDGET_SINGLE_RUB_RE = re.compile(
+    r"(?:бюджет\w*|до|на|в\s+районе|в\s+пределах|около|рассчитыва\w+\s+на|уложиться\s+в)\s*"
     r"(\d{1,3}(?:[\s\u00a0]\d{3})+|\d{4,6})(?:\s*(?:₽|руб\w*|р\.?(?!\w)))?|"
     r"(?<!\d)(\d{1,3}(?:[\s\u00a0]\d{3})+|\d{4,6})\s*(?:₽|руб\w*|р\.?(?!\w))",
     re.I,
 )
 
+# Pre-strip noise numbers so times, phones, percentages, prices, dates, and addresses never turn into flowers
+_NOISE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?:\+7|8)[\s\-()]*\d{3}[\s\-()]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}"),
+    re.compile(r"\b\d{1,2}:\d{2}\b"),
+    re.compile(r"\b\d{1,3}(?:[.,]\d+)?\s*%"),
+    re.compile(r"\b\d{1,2}\s*[-–]\s*\d{1,2}\s*(?:к\b|k\b|тыс\.?|т\.?\s*р\.?)", re.I),
+    re.compile(r"\b\d{4,6}\s*[-–]\s*\d{4,6}(?:\s*(?:₽|руб\w*|р\.?(?!\w)))?", re.I),
+    re.compile(r"\b\d[\d\s\u00a0]*(?:[.,]\d+)?\s*(?:₽|руб\w*|р\.?(?!\w)|т\.?\s*р\.?|тыс\.?|к\b|k\b)", re.I),
+    re.compile(
+        r"\b\d{1,2}\s*(?:числ\w*|январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:ул\.?|улица|пр-?кт|проспект|пер\.?|переулок|бульвар|шоссе|наб\.?|пл\.?)\s+[а-яёa-z\-]+(?:\s+[а-яёa-z\-]+)?\s*,?\s*\d{1,4}[а-яёa-z]?(?:\s*/\s*\d{1,3})?",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:адрес\s+)?(?:декабристов|южная|автомобильн\w*|бумажников|урицкого|нахимова|адмирала\s+нахимова|кубанск\w*|ленина|кирова|савушкина|богдана\s+хмельницкого|бабаевск\w*|солянк\w*)\s*,?\s*\d{1,4}[а-яёa-z]?",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:дом|д\.?|корпус|корп\.?|квартира|кв\.?|подъезд|под\.?|этаж|эт\.?|офис|оф\.?|строение|стр\.?|мкр\.?|мкрн\.?)\s*\d{1,4}[а-яёa-z]?\b",
+        re.I,
+    ),
+    re.compile(r"\b\d{4,}\b"),
+)
+
+_MULTI_BOUQUET_RE = re.compile(r"\b(\d{1,2})\s*букет\w*\s+по\s+(\d{1,3})\s*(.*)$", re.I)
+
 
 def round_half_up_10(value: float) -> int:
     return int((value + 5.0) // 10.0) * 10
+
+
+def _strip_non_stem_numbers(text: str) -> str:
+    cleaned = text or ""
+    for pat in _NOISE_PATTERNS:
+        cleaned = pat.sub(" ", cleaned)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
 
 
 class BouquetCalculator:
@@ -123,6 +171,38 @@ class BouquetCalculator:
             )
         )
 
+    def _discounted_10pct_for(
+        self,
+        key: str,
+        spec: dict[str, Any],
+        n: int,
+        *,
+        is_preorder: bool,
+        height_cm: int | None,
+        packed: bool,
+        current_wrapped: int,
+    ) -> int | None:
+        if "fixed_item_rub" in spec or n < self._big_disc_min_qty or self._max_auto_disc_pct <= 0:
+            return None
+        big_disc_allowed = bool(spec.get("allow_volume_discount", True)) or n >= int(
+            spec.get("allow_big_bouquet_discount_from_qty", 999999)
+        )
+        if not big_disc_allowed:
+            return None
+        pack_fee = int(self._delivery.get("packaging_fee_rub", 300)) if packed else 0
+        markup_on = bool(spec.get("apply_bouquet_markup", True))
+        if key == "blue_rose":
+            retail_unit = int(spec["preorder_retail_rub"] if is_preorder else spec["retail_rub"])
+        else:
+            heights = spec.get("heights_rub")
+            if isinstance(heights, dict) and height_cm is not None:
+                retail_unit = {int(k): int(v) for k, v in heights.items()}.get(height_cm, int(spec.get("retail_rub", 0)))
+            else:
+                retail_unit = int(spec.get("retail_rub", 0))
+        retail_wrapped = self.apply_bouquet_markup(n * retail_unit + pack_fee, enabled=markup_on)
+        cand_disc = round_half_up_10(retail_wrapped * (1.0 - self._max_auto_disc_pct / 100.0))
+        return min(cand_disc, current_wrapped)
+
     def _build_option(
         self,
         key: str,
@@ -133,9 +213,10 @@ class BouquetCalculator:
         is_preorder: bool,
         is_repeat_order: bool,
         height_cm: int | None,
+        packed: bool = True,
     ) -> PriceOption:
         threshold = self._free_threshold_rub(is_repeat_order)
-        pack_fee = int(self._delivery.get("packaging_fee_rub", 300))
+        pack_fee = int(self._delivery.get("packaging_fee_rub", 300)) if packed else 0
         city_fee = int(self._delivery.get("city_fee_below_threshold_rub", 500))
         remote_fee = int(self._delivery.get("remote_surcharge_rub", 300))
         markup_on = bool(spec.get("apply_bouquet_markup", True))
@@ -176,6 +257,7 @@ class BouquetCalculator:
         district_text: str = "",
         is_preorder: bool = False,
         is_repeat_order: bool = False,
+        packed: bool = True,
     ) -> PriceQuote | None:
         if count <= 0 or count > 501:
             return None
@@ -208,7 +290,6 @@ class BouquetCalculator:
             )
 
         is_remote = self.is_remote_district(district_text)
-        # Resolve stem height strictly from this flower phrase, never from the full sentence/history
         height_cm = self._resolve_height_cm(spec, flower_query)
         is_fixed = "fixed_item_rub" in spec
         is_even = (not is_fixed) and (count % 2 == 0)
@@ -222,55 +303,30 @@ class BouquetCalculator:
             is_preorder=is_preorder,
             is_repeat_order=is_repeat_order,
             height_cm=height_cm,
+            packed=packed,
         )
-
-        # Up to 10% discount may be offered confidently on big bouquets (25+ / 51+), incl. peonies from 25+
-        big_disc_allowed = bool(spec.get("allow_volume_discount", True)) or count >= int(
-            spec.get("allow_big_bouquet_discount_from_qty", 999999)
+        discounted_10pct_rub = self._discounted_10pct_for(
+            key, spec, count, is_preorder=is_preorder, height_cm=height_cm, packed=packed, current_wrapped=primary.wrapped_bouquet_rub
         )
-        discounted_10pct_rub: int | None = None
-        if (
-            not is_fixed
-            and big_disc_allowed
-            and count >= self._big_disc_min_qty
-            and self._max_auto_disc_pct > 0
-        ):
-            pack_fee = int(self._delivery.get("packaging_fee_rub", 300))
-            markup_on = bool(spec.get("apply_bouquet_markup", True))
-            if key == "blue_rose":
-                retail_unit = int(spec["preorder_retail_rub"] if is_preorder else spec["retail_rub"])
-            else:
-                heights = spec.get("heights_rub")
-                if isinstance(heights, dict) and height_cm is not None:
-                    retail_unit = {int(k): int(v) for k, v in heights.items()}.get(height_cm, int(spec.get("retail_rub", 0)))
-                else:
-                    retail_unit = int(spec.get("retail_rub", 0))
-            retail_wrapped = self.apply_bouquet_markup(count * retail_unit + pack_fee, enabled=markup_on)
-            cand_disc = round_half_up_10(retail_wrapped * (1.0 - self._max_auto_disc_pct / 100.0))
-            discounted_10pct_rub = min(cand_disc, primary.wrapped_bouquet_rub)
 
         odd_alts: list[PriceOption] = []
+        odd_disc_map: dict[int, int | None] = {}
         if is_even:
-            odd_alts = [
-                self._build_option(
+            for alt_n in (max(1, count - 1), count + 1):
+                alt_opt = self._build_option(
                     key,
                     spec,
-                    max(1, count - 1),
+                    alt_n,
                     is_remote=is_remote,
                     is_preorder=is_preorder,
                     is_repeat_order=is_repeat_order,
                     height_cm=height_cm,
-                ),
-                self._build_option(
-                    key,
-                    spec,
-                    count + 1,
-                    is_remote=is_remote,
-                    is_preorder=is_preorder,
-                    is_repeat_order=is_repeat_order,
-                    height_cm=height_cm,
-                ),
-            ]
+                    packed=packed,
+                )
+                odd_alts.append(alt_opt)
+                odd_disc_map[alt_n] = self._discounted_10pct_for(
+                    key, spec, alt_n, is_preorder=is_preorder, height_cm=height_cm, packed=packed, current_wrapped=alt_opt.wrapped_bouquet_rub
+                )
 
         note = str(spec.get("preorder_only_note") or spec.get("check_stock_note") or "")
         height_label = f" ({height_cm} см)" if height_cm else ""
@@ -278,12 +334,14 @@ class BouquetCalculator:
             title=f"{spec['title']}{height_label}",
             primary=primary,
             odd_alts=odd_alts,
+            odd_disc_map=odd_disc_map,
             is_even=is_even,
             is_remote=is_remote,
             is_preorder=is_preorder,
             is_repeat_order=is_repeat_order,
             needs_mgr=needs_mgr,
             discounted_10pct_rub=discounted_10pct_rub,
+            packed=packed,
             note=note,
         )
 
@@ -305,18 +363,27 @@ class BouquetCalculator:
             prompt_instruction=instruction,
         )
 
-    def _gift_bundle_phrase(self, bouquet_rub: int, *, is_repeat_order: bool, include_delivery_hint: bool = True) -> str:
+    def _gift_bundle_phrase(
+        self,
+        bouquet_rub: int,
+        *,
+        is_repeat_order: bool,
+        include_delivery_hint: bool = True,
+        packed: bool = True,
+    ) -> str:
         threshold = self._free_threshold_rub(is_repeat_order)
         sec_threshold = int(self._delivery.get("secateurs_gift_threshold_rub", 6500))
+        lead = "упаковка, " if packed else ""
         if bouquet_rub >= sec_threshold:
-            return "упаковка, доставка по основной черте города, секатор и доп. средство для ухода будут вам в подарок"
+            return f"{lead}доставка по основной черте города, секатор и доп. средство для ухода будут вам в подарок"
         if bouquet_rub >= threshold:
-            return "упаковка, средство для ухода и доставка по основной черте города будут вам в подарок"
+            return f"{lead}средство для ухода и доставка по основной черте города будут вам в подарок"
         if not include_delivery_hint:
-            return "упаковка и средство для ухода будут вам в подарок"
+            return f"{lead}средство для ухода будут вам в подарок" if packed else "средство для ухода будет вам в подарок"
         order_hint = f"от {threshold} ₽" if is_repeat_order else f"на первый заказ от {threshold} ₽"
         city_fee = int(self._delivery.get("city_fee_below_threshold_rub", 500))
-        return f"упаковка и средство для ухода будут вам в подарок; доставка по городу +{city_fee} ₽ ({order_hint} доставка тоже в подарок)"
+        verb = "будут" if packed else "будет"
+        return f"{lead}средство для ухода {verb} вам в подарок; доставка по городу +{city_fee} ₽ ({order_hint} доставка тоже в подарок)"
 
     def _format_prompt_instruction(
         self,
@@ -324,12 +391,14 @@ class BouquetCalculator:
         title: str,
         primary: PriceOption,
         odd_alts: list[PriceOption],
+        odd_disc_map: dict[int, int | None],
         is_even: bool,
         is_remote: bool,
         is_preorder: bool,
         is_repeat_order: bool,
         needs_mgr: bool,
         discounted_10pct_rub: int | None = None,
+        packed: bool = True,
         note: str,
     ) -> str:
         parts: list[str] = []
@@ -346,21 +415,24 @@ class BouquetCalculator:
             )
             return " ".join(parts)
 
-        gift_tail = " — " + self._gift_bundle_phrase(primary.wrapped_bouquet_rub, is_repeat_order=is_repeat_order)
+        eff_price = discounted_10pct_rub if discounted_10pct_rub is not None else primary.wrapped_bouquet_rub
+        gift_tail = " — " + self._gift_bundle_phrase(eff_price, is_repeat_order=is_repeat_order, packed=packed)
+        pack_tag = " без упаковки (чисто стебли под ленту)" if not packed else ""
 
         if is_even and len(odd_alts) == 2:
-            low_o, high_o = odd_alts
+            def _fmt_opt(o: PriceOption) -> str:
+                d = odd_disc_map.get(o.stem_count)
+                return f"{o.stem_count} шт. — {d} ₽ со скидкой 10% (обычно {o.wrapped_bouquet_rub} ₽)" if d is not None else f"{o.stem_count} шт. — {o.wrapped_bouquet_rub} ₽"
             parts.append(
-                f"Запрошено чётное число ({primary.stem_count} шт. «{title}»). "
-                f"Мягко предложи нечётные варианты: {low_o.stem_count} шт. — {low_o.wrapped_bouquet_rub} ₽ "
-                f"или {high_o.stem_count} шт. — {high_o.wrapped_bouquet_rub} ₽ "
+                f"Запрошено чётное число ({primary.stem_count} шт. «{title}»{pack_tag}). "
+                f"Мягко предложи нечётные варианты: {_fmt_opt(odd_alts[0])} или {_fmt_opt(odd_alts[1])} "
                 f"(если нужно ровно {primary.stem_count} шт. к дате — {primary.wrapped_bouquet_rub} ₽){gift_tail}."
             )
         else:
             mode_tag = " по предзаказу" if is_preorder else ""
             parts.append(
-                f"Точный расчёт «{title}» ({primary.stem_count} шт.{mode_tag}): "
-                f"готовый букет — {primary.wrapped_bouquet_rub} ₽{gift_tail}."
+                f"Точный расчёт «{title}» ({primary.stem_count} шт.{mode_tag}{pack_tag}): "
+                f"итого — {primary.wrapped_bouquet_rub} ₽{gift_tail}."
             )
 
         if discounted_10pct_rub is not None:
@@ -370,23 +442,58 @@ class BouquetCalculator:
             )
 
         if is_remote:
+            remote_fee = int(self._delivery.get("remote_surcharge_rub", 300))
+            threshold = self._free_threshold_rub(is_repeat_order)
+            deliv_s = remote_fee if eff_price >= threshold else (int(self._delivery.get("city_fee_below_threshold_rub", 500)) + remote_fee)
             parts.append(
-                f"С учётом доставки в отдалённый район итого к оплате: {primary.total_with_delivery_rub} ₽."
+                f"С учётом доставки в отдалённый район (+{deliv_s} ₽) итого к оплате: {eff_price + deliv_s} ₽."
             )
         if note:
             parts.append(note)
         return " ".join(parts)
 
+    def build_delivery_instruction(
+        self,
+        text: str,
+        *,
+        agreed_price_rub: int | None,
+        is_repeat_order: bool = False,
+    ) -> str:
+        """Return exact delivery surcharge instruction when buyer asks only about a district/delivery."""
+        if not self.is_remote_district(text):
+            return ""
+        threshold = self._free_threshold_rub(is_repeat_order)
+        city_fee = int(self._delivery.get("city_fee_below_threshold_rub", 500))
+        remote_fee = int(self._delivery.get("remote_surcharge_rub", 300))
+        if agreed_price_rub and agreed_price_rub >= threshold:
+            return (
+                f"Точный расчёт доставки в отдалённый район: так как заказ ({agreed_price_rub} ₽) уже выше порога {threshold} ₽, "
+                f"основная черта города в подарок — итоговая доплата за отдалённый район ровно {remote_fee} ₽."
+            )
+        return (
+            f"Точный расчёт доставки в отдалённый район: до {threshold} ₽ — {city_fee + remote_fee} ₽ "
+            f"(от {threshold} ₽ город в подарок, доплата за отдалённый район +{remote_fee} ₽)."
+        )
+
     def extract_budget_rub(self, text: str) -> int | None:
-        m = BUDGET_RE.search(text or "")
-        if not m:
-            return None
-        if m.group(1):
-            val = int(round(float(m.group(1).replace(",", ".")) * 1000))
-        else:
-            raw = (m.group(2) or m.group(3) or "").replace(" ", "").replace("\u00a0", "")
-            val = int(raw) if raw.isdigit() else 0
-        return val if 1000 <= val <= 150000 else None
+        s = text or ""
+        for pat, is_k in (
+            (_BUDGET_RANGE_K_RE, True),
+            (_BUDGET_RANGE_RUB_RE, False),
+            (_BUDGET_SINGLE_K_RE, True),
+            (_BUDGET_SINGLE_RUB_RE, False),
+        ):
+            m = pat.search(s)
+            if not m:
+                continue
+            if is_k:
+                val = int(round(float(m.group(1).replace(",", ".")) * 1000))
+            else:
+                raw = next((g for g in m.groups() if g), "").replace(" ", "").replace("\u00a0", "")
+                val = int(raw) if raw.isdigit() else 0
+            if 1000 <= val <= 150000:
+                return val
+        return None
 
     def build_budget_upsell_instruction(
         self,
@@ -395,7 +502,7 @@ class BouquetCalculator:
         *,
         is_repeat_order: bool = False,
     ) -> str:
-        """Build exact in-budget + discounted bigger-volume (1.2x..1.5x budget) upsell options."""
+        """Build exact in-budget + discounted bigger-volume (1.2x..1.55x budget) upsell options."""
         if budget_rub < 1000:
             return ""
         key = self.match_flower_key(flower_query) or "explorer"
@@ -405,7 +512,6 @@ class BouquetCalculator:
         height_cm = self._resolve_height_cm(spec, flower_query)
         label = f"{spec['title']}{f' ({height_cm} см)' if height_cm else ''}"
 
-        # Pick largest odd stem count fitting budget (+4% tolerance so 5040 fits "5000")
         fit_opt: PriceOption | None = None
         for n in range(3, 152, 2):
             opt = self._build_option(key, spec, n, is_remote=False, is_preorder=False, is_repeat_order=is_repeat_order, height_cm=height_cm)
@@ -416,10 +522,9 @@ class BouquetCalculator:
         if fit_opt is None:
             return ""
 
-        # Pick biggest odd stem count whose price (with up to 10% bigger-volume discount when allowed) lands in [1.2x, 1.55x] budget
         lo_target = int(budget_rub * 1.20)
         hi_target = int(budget_rub * 1.55)
-        best_up: tuple[int, int, bool] | None = None  # (stem_count, final_price, has_10pct_disc)
+        best_up: tuple[int, int, bool] | None = None
         pack_fee = int(self._delivery.get("packaging_fee_rub", 300))
         markup_on = bool(spec.get("apply_bouquet_markup", True))
         allow_peony_from = int(spec.get("allow_big_bouquet_discount_from_qty", 999999))
@@ -465,12 +570,10 @@ class BouquetCalculator:
         history_text: str,
         listing_title: str,
     ) -> str | None:
-        # 1. Explicit active deal summary
         if active_flower_hint:
             k = self.match_flower_key(active_flower_hint)
             if k:
                 return k
-        # 2. Recent conversation turns, NEWEST first (never let an unrelated listing title override the chat!)
         chunks: list[str] = []
         if history_messages:
             chunks.extend(history_messages)
@@ -480,7 +583,6 @@ class BouquetCalculator:
             k = self.match_flower_key(msg)
             if k:
                 return k
-        # 3. Last fallback: listing title
         if listing_title:
             return self.match_flower_key(listing_title)
         return None
@@ -496,13 +598,34 @@ class BouquetCalculator:
     ) -> list[PriceQuote]:
         combined_ctx = f"{text} {active_flower_hint} {history_text} {listing_title}"
         is_preorder = bool(re.search(r"предзаказ|к\s+3[01]\s+дек|на\s+нов[а-я]+\s+год|на\s+\d{1,2}\s+январ", combined_ctx, re.I))
+        packed = not bool(NO_PACK_RE.search(text or ""))
+        cleaned_text = _strip_non_stem_numbers(text)
+
+        # Handle "2 букета по 7 роз Эксплорер" as 14 stems (not 2 + 7)
+        multi_m = _MULTI_BOUQUET_RE.search(cleaned_text)
+        if multi_m:
+            total_n = int(multi_m.group(1)) * int(multi_m.group(2))
+            rest = multi_m.group(3)
+            q_multi = self.quote(rest, count=total_n, district_text=combined_ctx, is_preorder=is_preorder, is_repeat_order=is_repeat_order, packed=packed)
+            if q_multi is None:
+                ctx_k = self._resolve_context_flower_key(
+                    active_flower_hint=active_flower_hint,
+                    history_messages=history_messages,
+                    history_text=history_text,
+                    listing_title=listing_title,
+                )
+                if ctx_k:
+                    al = str((self._flowers[ctx_k].get("aliases") or [""])[0])
+                    q_multi = self.quote(f"{rest} {al}", count=total_n, district_text=combined_ctx, is_preorder=is_preorder, is_repeat_order=is_repeat_order, packed=packed)
+            return [q_multi] if q_multi else []
+
         quotes: list[PriceQuote] = []
         ctx_flower_key: str | None = None
         ctx_flower_alias: str = ""
 
         for m in re.finditer(
-            r"(?<!\d)(\d{1,3})\s*(?:шт\.?|штук|веток|роз[аыу]?|пион[аовы]*|хризантем[аыу]*|гортензи[ийяю]*|эустом[аыу]*)?\s*([^\d\n,.?!;:]{0,36})(?:\s*((?:50|60|70)\s*(?:см|cm)\b))?",
-            text,
+            r"(?<!\d)(\d{1,3})(?!\d)\s*(?:шт\.?|штук|веток|роз[аыу]?|пион[аовы]*|хризантем[аыу]*|гортензи[ийяю]*|эустом[аыу]*)?\s*([^\d\n,.?!;:]{0,36})(?:\s*((?:50|60|70)\s*(?:см|cm)\b))?",
+            cleaned_text,
             re.I,
         ):
             n = int(m.group(1))
@@ -510,7 +633,7 @@ class BouquetCalculator:
                 continue
             tail = (m.group(2) or "").strip()
             if re.match(
-                r"^(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр|час|мин|дня|дней|рубл|₽|р\b|см\b)",
+                r"^(?:см\b|час|мин|дня|дней|букет\w*\s*$)",
                 tail,
                 re.I,
             ):
@@ -522,7 +645,20 @@ class BouquetCalculator:
                 district_text=combined_ctx,
                 is_preorder=is_preorder,
                 is_repeat_order=is_repeat_order,
+                packed=packed,
             )
+            if q is None:
+                # Russian word order often puts flower before count: "букет белых роз 15 штук"
+                prev_ctx = cleaned_text[max(0, m.start() - 32):m.start()]
+                if prev_ctx.strip():
+                    q = self.quote(
+                        f"{prev_ctx} {phrase}",
+                        count=n,
+                        district_text=combined_ctx,
+                        is_preorder=is_preorder,
+                        is_repeat_order=is_repeat_order,
+                        packed=packed,
+                    )
             if q is None:
                 if ctx_flower_key is None:
                     ctx_flower_key = self._resolve_context_flower_key(
@@ -541,6 +677,7 @@ class BouquetCalculator:
                         district_text=combined_ctx,
                         is_preorder=is_preorder,
                         is_repeat_order=is_repeat_order,
+                        packed=packed,
                     )
             if q and not any(
                 existing.flower_key == q.flower_key
@@ -550,7 +687,6 @@ class BouquetCalculator:
             ):
                 quotes.append(q)
 
-        # Standalone fixed-price NY nobilis composition asked without an explicit "1 шт" count
         if (
             re.search(r"(?:новогодн|зимн)[а-яё]+\s+композици", text, re.I)
             and not any(q.flower_key == "ny_nobilis" for q in quotes)

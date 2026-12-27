@@ -81,14 +81,25 @@ class SessionStore:
                 )
             else:
                 new_name = customer_name or row["customer_name"]
-                new_listing = listing.model_dump_json() if listing and listing.title else row["listing_json"]
+                old_listing_raw = row["listing_json"] or "{}"
+                new_listing_raw = listing.model_dump_json() if listing and listing.title else old_listing_raw
+                new_deal_raw = row["deal_json"] or "{}"
+                # Reset old bouquet/price when buyer switches to a different Avito listing item_id (keep repeat flag)
+                if listing and listing.item_id is not None:
+                    try:
+                        old_id = json.loads(old_listing_raw).get("item_id")
+                        if old_id is not None and str(old_id) != str(listing.item_id):
+                            old_deal = DealState.model_validate_json(new_deal_raw)
+                            new_deal_raw = DealState(is_repeat_customer=old_deal.is_repeat_customer).model_dump_json()
+                    except Exception:
+                        pass
                 conn.execute(
                     """
                     UPDATE chat_sessions
-                    SET customer_name = ?, listing_json = ?, updated_ts = ?
+                    SET customer_name = ?, listing_json = ?, deal_json = ?, updated_ts = ?
                     WHERE chat_id = ?
                     """,
-                    (new_name, new_listing, now_ts, chat_id),
+                    (new_name, new_listing_raw, new_deal_raw, now_ts, chat_id),
                 )
 
     def ingest_avito_messages(
@@ -137,9 +148,17 @@ class SessionStore:
                 if m_type == "image" and isinstance(content.get("image"), dict):
                     sizes = content["image"].get("sizes") or {}
                     if isinstance(sizes, dict) and sizes:
-                        # Pick largest resolution URL
-                        best_url = list(sizes.values())[0]
+                        def _area(kv: tuple[str, Any]) -> int:
+                            parts = str(kv[0]).lower().split("x")
+                            return int(parts[0]) * int(parts[1]) if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit() else 0
+                        best_url = max(sizes.items(), key=_area)[1]
                         img_urls.append(str(best_url))
+                elif not text and m_type == "location":
+                    text = "[Геолокация клиента]"
+                elif not text and m_type == "voice":
+                    text = "[Голосовое сообщение клиента]"
+                elif not text and m_type not in ("text", "image"):
+                    text = f"[Вложение клиента: {m_type}]"
 
                 is_bot = 1 if msg_id in existing_bot_ids else 0
                 if role == "florist" and not is_bot and (now - created_ts) <= human_pause_seconds:
@@ -219,8 +238,8 @@ class SessionStore:
             rows = conn.execute(
                 """
                 SELECT * FROM (
-                    SELECT * FROM chat_messages WHERE chat_id = ? ORDER BY created_ts DESC, rowid DESC LIMIT ?
-                ) ORDER BY created_ts ASC
+                    SELECT rowid AS _rid, * FROM chat_messages WHERE chat_id = ? ORDER BY created_ts DESC, rowid DESC LIMIT ?
+                ) ORDER BY created_ts ASC, _rid ASC
                 """,
                 (chat_id, limit),
             ).fetchall()
@@ -262,4 +281,8 @@ class SessionStore:
             conn.execute(
                 "INSERT OR REPLACE INTO vision_cache(image_url, vision_note, created_ts) VALUES (?, ?, ?)",
                 (image_url, vision_note, int(time.time())),
+            )
+            conn.execute(
+                "UPDATE chat_messages SET image_vision_note = ? WHERE image_urls_json LIKE ? AND image_vision_note = ''",
+                (vision_note, f"%{image_url}%"),
             )
