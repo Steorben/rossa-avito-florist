@@ -134,10 +134,10 @@ def test_blue_and_sky_blue_peonies_800_do_not_break_regular_peonies(calc: Bouque
     assert q_reg.flower_key == "peony"
     assert q_reg.primary.wrapped_bouquet_rub == 5830
 
-    # 51 blue roses NY pre-order: (51 * 320 + 300) * 1.05 = 16620 * 1.05 = 17451 -> 17450 RUB
+    # 51 blue roses pre-order: (51 * 370 + 300) * 1.05 = 19170 * 1.05 = 20128.5 -> 20130 RUB
     q51_pre = calc.quote("синие розы", count=51, is_preorder=True)
     assert q51_pre.requires_manager_quote is False
-    assert q51_pre.primary.wrapped_bouquet_rub == 17450
+    assert q51_pre.primary.wrapped_bouquet_rub == 20130
 
     q51_today = calc.quote("синие розы", count=51, is_preorder=False)
     assert q51_today.requires_manager_quote is True

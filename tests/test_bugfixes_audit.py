@@ -78,8 +78,8 @@ def test_bug19_no_packaging_flag_omits_300_rub_fee(calc: BouquetCalculator):
     qs = calc.extract_quotes_from_text("3 синие розы без упаковки самовывоз", listing_title="Синие розы предзаказ НГ")
     assert len(qs) == 1
     assert qs[0].flower_key == "blue_rose"
-    # Pre-order 3 * 365 = 1095 * 1.05 = 1149.75 -> 1150 RUB (NO +300 packaging!)
-    assert qs[0].primary.wrapped_bouquet_rub == 1150
+    # Pre-order 3 * 385 = 1155 * 1.05 = 1212.75 -> 1210 RUB (NO +300 packaging!)
+    assert qs[0].primary.wrapped_bouquet_rub == 1210
     assert "упаковка" not in qs[0].prompt_instruction.lower() or "без упаковки" in qs[0].prompt_instruction.lower()
 
 
